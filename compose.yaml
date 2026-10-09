@@ -1,0 +1,59 @@
+name: private-chat
+x-application: &application
+  image: private-chat:local
+  build: .
+  environment:
+    DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/chat
+    PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN}
+    RUST_LOG: warn
+  depends_on:
+    db:
+      condition: service_healthy
+  networks: [internal]
+  read_only: true
+  tmpfs: [/tmp:size=16m,mode=1777]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  mem_limit: 1g
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '3'
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_DB: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    networks: [internal]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U chat -d chat']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+  migrate:
+    <<: *application
+    command: [migrate]
+    profiles: [tools]
+  app:
+    <<: *application
+    ports: ['443:8443']
+    volumes: ['./tls:/tls:ro']
+    restart: unless-stopped
+    stop_grace_period: 15s
+networks:
+  internal:
+    internal: true
+volumes:
+  postgres-data:
