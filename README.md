@@ -2,9 +2,9 @@
 
 **Stage 2 foundation, not a finished chat app. Uncompiled and untested: no commands were executed during authoring. Do not deploy as a public secure messenger.**
 
-Implemented: Rust/Axum HTTPS server, invite-only accounts, Argon2id passwords, hashed session tokens, secure cookies, same-origin write checks, bounded password-hashing concurrency, per-IP authentication throttling, logout/all-session revocation, initial schema, responsive account UI, explicit migrations, Docker deployment, certificate-reload hook.
+Implemented: Rust/Axum HTTPS server; invite-only accounts; Argon2id passwords; hashed session tokens; secure cookies; same-origin write checks; bounded password-hashing concurrency; per-IP authentication throttling; session listing and individual/all-session revocation; conversation creation, member listing and leaving with ownership transfer; username-prefix lookup; administrator invitation issuance; bounded same-origin WebSocket workspace invalidation; responsive dark/light workspace UI, mobile navigation and accessible dialogs; explicit migrations; Docker deployment; certificate-reload hook. Local deployment fixes include quoted tmpfs, an explicit Rustls ring provider and a public application network alongside the private database network.
 
-Not implemented: MLS, messaging, WebSockets, conversation permissions, attachments, admin audit encryption/viewer, MFA, device enrollment, recovery, search, calls, comprehensive integration/load/security tests. `/api/messages` returns 501 after authentication. There is no plaintext messaging fallback. The small account UI uses vanilla JavaScript instead of introducing an unused React toolchain; replace/extend it with React for the actual chat interface.
+Not implemented: MLS, message sending/history, attachments, encrypted admin audit/viewer, MFA, device enrollment, recovery, message search, calls, comprehensive integration/load/security tests. `/api/messages` returns 501 after authentication. There is no plaintext fallback. Conversation titles/membership and username lookup are plaintext operational metadata. The frontend uses dependency-free vanilla JavaScript to keep deployment simple; this is a workspace expansion, NOT a completed encrypted messenger.
 
 ## Blank Ubuntu 24.04 VPS
 
@@ -146,7 +146,7 @@ curl --fail --silent --show-error -I https://chat.example.com/
 curl --fail --silent --show-error https://chat.example.com/api/health
 ```
 
-Bootstrap refuses if an administrator already exists; database locking serializes concurrent attempts. Password input is VISIBLE in this initial CLI: use a private terminal, disable terminal recording, and do not share screenshots. A hidden-input improvement is needed before release. Minimum password length is 12 bytes; use a unique random password considerably stronger than the minimum. No MFA exists yet.
+Bootstrap refuses if an administrator already exists; database locking serializes concurrent attempts. Password input is hidden and requires an interactive terminal (`-it`). Minimum password length is 12 bytes; use a unique random password considerably stronger than the minimum. No MFA exists yet.
 
 Generate a one-use invitation, valid for 24 hours:
 
@@ -154,7 +154,7 @@ Generate a one-use invitation, valid for 24 hours:
 sudo docker compose run --rm app invite
 ```
 
-Share the invitation privately. Open the HTTPS page and choose Accept invitation. Host CLI access is privileged: invitation issuance is not exposed through an API.
+Share the invitation privately. Open the HTTPS page and choose Use invitation. Administrators can also issue invitations through the workspace invitation panel. Ordinary accounts cannot access that API.
 
 Unit tests require Rust >= 1.85 on a separate build machine, or a reviewed disposable Rust build container:
 
@@ -215,4 +215,4 @@ Do not assume the previous binary works with an updated schema. Do not use `dock
 
 ## Next gate
 
-Choose and verify a maintained MLS library with browser/desktop interoperability before enabling conversation APIs. Then implement devices, epoch/membership handling, authenticated routing, ciphertext pagination, and test unauthorized access. Encrypted admin metadata requires a separate reviewed HPKE integration and local key viewer; do not substitute homemade crypto or claim a live server compromise cannot observe metadata.
+Choose and verify a maintained MLS library with browser/desktop interoperability before enabling MESSAGE APIs. Metadata-only conversation APIs are available now. Then implement devices, epoch/membership handling, authenticated message routing, ciphertext pagination, and test unauthorized access. Encrypted admin metadata requires a separate reviewed HPKE integration and local key viewer; do not substitute homemade crypto or claim a live server compromise cannot observe metadata.

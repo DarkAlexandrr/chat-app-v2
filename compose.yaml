@@ -11,7 +11,7 @@ x-application: &application
       condition: service_healthy
   networks: [internal]
   read_only: true
-  tmpfs: [/tmp:size=16m,mode=1777]
+  tmpfs: ["/tmp:size=16m,mode=1777"]
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   pids_limit: 256
@@ -48,11 +48,13 @@ services:
     profiles: [tools]
   app:
     <<: *application
+    networks: [internal, public]
     ports: ['443:8443']
     volumes: ['./tls:/tls:ro']
     restart: unless-stopped
     stop_grace_period: 15s
 networks:
+  public: {}
   internal:
     internal: true
 volumes:

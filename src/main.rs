@@ -11,6 +11,7 @@ use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
 use uuid::Uuid;
+mod workspace;
 
 #[derive(Clone)]
 struct App {
@@ -19,6 +20,8 @@ struct App {
     attempts: Arc<Mutex<HashMap<std::net::IpAddr, (Instant, u32)>>>,
     hashing: Arc<Semaphore>,
     dummy_hash: Arc<String>,
+    events: tokio::sync::broadcast::Sender<Vec<Uuid>>,
+    sockets: Arc<Semaphore>,
 }
 #[derive(Debug)]
 struct Failure(StatusCode);
@@ -159,6 +162,7 @@ async fn blocked(State(app): State<App>, headers: HeaderMap) -> Result<Response>
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    rustls::crypto::ring::default_provider().install_default().map_err(|_| anyhow::anyhow!("TLS provider initialization failed"))?;
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(5)).connect(&std::env::var("DATABASE_URL").context("DATABASE_URL required")?).await?;
     let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
@@ -174,8 +178,7 @@ async fn main() -> anyhow::Result<()> {
             use std::io::{self, Write};
             print!("Admin username: "); io::stdout().flush()?;
             let mut username = String::new(); io::stdin().read_line(&mut username)?;
-            print!("Password (visible; use a private terminal): "); io::stdout().flush()?;
-            let mut password = String::new(); io::stdin().read_line(&mut password)?;
+            let password = rpassword::prompt_password("Admin password (hidden): ")?;
             let username = username.trim(); let password = password.trim_end_matches(['\r', '\n']);
             if !valid_credentials(username, password) { bail!("Username: 3–32 lowercase letters/digits/underscore; password: 12–128 bytes"); }
             let hashed = hash_password(password)?;
@@ -209,7 +212,8 @@ async fn main() -> anyhow::Result<()> {
         let mut timer = tokio::time::interval(Duration::from_secs(3600));
         loop { timer.tick().await; if sqlx::query("DELETE FROM sessions WHERE expires_at<=now()").execute(&cleanup).await.is_err() { tracing::error!("Session cleanup failed"); } }
     });
-    let app = App { db, origin: Arc::new(origin), attempts: Arc::new(Mutex::new(HashMap::new())), hashing: Arc::new(Semaphore::new(4)), dummy_hash: Arc::new(hash_password(&token())?) };
+    let (events, _) = tokio::sync::broadcast::channel(128);
+    let app = App { db, origin: Arc::new(origin), attempts: Arc::new(Mutex::new(HashMap::new())), hashing: Arc::new(Semaphore::new(4)), dummy_hash: Arc::new(hash_password(&token())?), events, sockets: Arc::new(Semaphore::new(256)) };
     let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/register", post(register))
@@ -218,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/logout", post(logout))
         .route("/api/sessions/revoke-all", post(revoke))
         .route("/api/messages", get(blocked).post(blocked))
+        .merge(workspace::routes())
         .fallback_service(ServeDir::new("/app/web"))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(), secure))
