@@ -3,13 +3,23 @@ const $ = id => document.getElementById(id);
 const state = { user: null, conversations: [], selected: null, registration: false, socket: null, reconnect: null, refreshTimer: null, generation: 0, retry: 1000 };
 let toastTimer;
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000); }
+function showError(message) {
+  $('error-message').textContent = message;
+  if (!$('error-dialog').open) $('error-dialog').showModal();
+}
 async function api(path, body) {
-  const response = await fetch(`/api/${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (!response.ok) {
-    const messages = { 400: 'Check the name and usernames. All invited accounts must exist.', 401: 'Invalid credentials or expired session.', 403: 'This request or invitation is not permitted.', 404: 'Not found or no longer accessible.', 409: 'This username is unavailable.', 429: 'Too many requests. Please wait one minute.', 503: 'Server is busy. Please try again.' };
-    const error = new Error(messages[response.status] || 'Request failed. Please try again later.'); error.status = response.status; throw error;
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+  } catch (error) {
+    throw new Error(error.name === 'TimeoutError' ? 'The server took too long to respond. Please try again.' : 'Cannot connect to the server. Check your internet connection and try again.');
   }
-  return response.status === 204 ? null : response.json();
+  if (!response.ok) {
+    const messages = { 400: path === 'register' ? 'Use a valid username and a password of 12–128 UTF-8 bytes.' : 'Check the conversation name and usernames. All accounts must exist.', 401: path === 'login' ? 'Incorrect username or password. Admin accounts use the same sign-in form.' : 'Your session has expired. Please sign in again.', 403: 'Request rejected. Open the configured HTTPS domain. The server PUBLIC_ORIGIN must match it exactly.', 404: 'Not found or no longer accessible.', 409: 'This username is already taken. Choose another one or sign in.', 429: 'Too many attempts. Wait one minute before trying again.', 503: 'Server is busy. Please try again shortly.' };
+    const error = new Error(messages[response.status] || `The server could not complete your request (HTTP ${response.status}). Please try again later.`); error.status = response.status; throw error;
+  }
+  if (response.status === 204) return null;
+  try { return await response.json(); } catch { throw new Error('Unexpected server response. Reload the page; if this continues, check the application deployment.'); }
 }
 function element(tag, className, text) { const el = document.createElement(tag); if (className) el.className = className; if (text !== undefined) el.textContent = text; return el; }
 function avatar(name) { return name.slice(0, 2).toUpperCase(); }
@@ -18,13 +28,12 @@ function signedOut() {
   disconnect(); state.generation++; state.user = null; state.conversations = []; state.selected = null;
   $('auth').hidden = false; $('workspace').hidden = true;
   $('conversation-list').replaceChildren(); $('session-list').replaceChildren(); $('member-list').replaceChildren();
-  $('invitation-key').value = ''; $('invitation-output').hidden = true; $('copy-invitation').hidden = true;
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
 }
 async function refreshSession() {
   let user;
   try { user = await api('me'); }
-  catch (error) { if (error.status === 401) signedOut(); else toast(error.message); return; }
+  catch (error) { if (error.status === 401) signedOut(); else showError(error.message); return; }
   state.user = user; $('auth').hidden = true; $('workspace').hidden = false;
   $('self-name').textContent = user.username; $('self-avatar').textContent = avatar(user.username); $('admin-button').hidden = !user.is_admin;
   await refreshConversations(); connect();
@@ -52,7 +61,7 @@ async function refreshConversations() {
     if (state.selected && !conversations.some(c => c.id === state.selected)) selectConversation(null);
     renderConversations();
     if (state.selected && !$('member-panel').hidden) await loadMembers();
-  } catch (error) { if (error.status === 401) signedOut(); else toast(error.message); }
+  } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
 }
 function selectConversation(id) {
   state.selected = id; const c = state.conversations.find(c => c.id === id);
@@ -75,7 +84,7 @@ async function loadMembers() {
       const row = element('div', 'member-row'); row.append(element('span', 'avatar', avatar(member.username)));
       const description = element('div'); description.append(element('strong', '', member.username), element('small', '', member.id === state.user.id ? 'You' : 'Member')); row.append(description); list.append(row);
     }
-  } catch (error) { toast(error.message); }
+  } catch (error) { showError(error.message); }
 }
 function connect() {
   if (!state.user || state.socket || state.reconnect) return;
@@ -98,19 +107,43 @@ function connect() {
 function openDialog(id) { $(id).showModal(); }
 document.querySelectorAll('[data-close]').forEach(button => { button.onclick = () => button.closest('dialog').close(); });
 function authMode(value) {
-  state.registration = value; $('invite-field').hidden = !value;
-  $('auth-form').elements.invitation.required = value; $('auth-form').elements.password.autocomplete = value ? 'new-password' : 'current-password';
-  $('submit').textContent = value ? 'Create account →' : 'Sign in →'; $('auth-heading').textContent = value ? 'You’re invited.' : 'Welcome back.';
-  $('login-tab').classList.toggle('active', !value); $('register-tab').classList.toggle('active', value); $('auth-status').textContent = '';
+  state.registration = value; $('confirm-field').hidden = !value;
+  $('auth-form').elements.confirmation.required = value;
+  $('auth-form').elements.password.autocomplete = value ? 'new-password' : 'current-password';
+  $('submit').textContent = value ? 'Sign up' : 'Sign in'; $('auth-heading').textContent = value ? 'Create your account' : 'Sign in';
+  $('auth-description').textContent = value ? 'Choose a username and a strong password. No invitation needed.' : 'Enter your username and password to continue.';
+  $('admin-help').hidden = value;
+  $('login-tab').classList.toggle('active', !value); $('register-tab').classList.toggle('active', value);
+  $('login-tab').setAttribute('aria-pressed', String(!value)); $('register-tab').setAttribute('aria-pressed', String(value));
+  $('auth-status').textContent = ''; $('auth-form').elements.confirmation.value = '';
+  $('password').type = 'password'; $('show-password').textContent = 'Show'; $('show-password').setAttribute('aria-pressed', 'false');
 }
+$('show-password').onclick = () => {
+  const visible = $('password').type === 'password'; $('password').type = visible ? 'text' : 'password';
+  $('show-password').textContent = visible ? 'Hide' : 'Show'; $('show-password').setAttribute('aria-pressed', String(visible));
+};
 $('login-tab').onclick = () => authMode(false); $('register-tab').onclick = () => authMode(true);
 $('auth-form').onsubmit = async event => {
-  event.preventDefault(); const button = $('submit'); if (button.disabled) return; button.disabled = true; $('auth-status').textContent = '';
-  const fields = event.target.elements; const body = { username: fields.username.value, password: fields.password.value };
-  if (state.registration) body.invitation = fields.invitation.value;
-  try { await api(state.registration ? 'register' : 'login', body); event.target.reset(); state.generation++; await refreshSession(); }
-  catch (error) { $('auth-status').textContent = error.message; }
-  finally { fields.password.value = ''; button.disabled = false; }
+  event.preventDefault(); const button = $('submit'); if (button.disabled) return;
+  const fields = event.target.elements;
+  const username = fields.username.value.trim(); const password = fields.password.value;
+  const passwordBytes = new TextEncoder().encode(password).length;
+  let validation = '';
+  if (!/^[a-z0-9_]{3,32}$/.test(username)) validation = 'Username must contain 3–32 lowercase letters, numbers or underscores.';
+  else if (passwordBytes < 12 || passwordBytes > 128) validation = 'Password must contain 12–128 UTF-8 bytes. Use a strong, unique password.';
+  else if (state.registration && password !== fields.confirmation.value) validation = 'Passwords do not match.';
+  if (validation) { $('auth-status').textContent = validation; showError(validation); return; }
+  button.disabled = true; button.textContent = state.registration ? 'Creating account…' : 'Signing in…';
+  $('auth-form').setAttribute('aria-busy', 'true'); $('auth-status').textContent = '';
+  try {
+    await api(state.registration ? 'register' : 'login', { username, password });
+    const user = await api('me');
+    event.target.reset(); state.generation++; state.user = user;
+    await refreshSession();
+    if (!state.user) throw new Error('Sign-in could not be verified. Enable cookies and use https://chat.alexprojects.fun.');
+  }
+  catch (error) { $('auth-status').textContent = error.message; showError(error.message); }
+  finally { fields.password.value = ''; fields.confirmation.value = ''; button.disabled = false; button.textContent = state.registration ? 'Sign up' : 'Sign in'; $('auth-form').setAttribute('aria-busy', 'false'); }
 };
 $('new-conversation').onclick = $('empty-create').onclick = () => { $('new-status').textContent = ''; openDialog('new-dialog'); };
 $('conversation-form').onsubmit = async event => {
@@ -128,7 +161,7 @@ $('close-members').onclick = () => { $('member-panel').hidden = true; };
 $('leave-button').onclick = async () => {
   if (!state.selected || !confirm('Leave this conversation? There is no rejoin flow in this build.')) return;
   try { await api(`conversations/${state.selected}/leave`, {}); selectConversation(null); await refreshConversations(); toast('You left the conversation.'); }
-  catch (error) { toast(error.message); }
+  catch (error) { showError(error.message); }
 };
 $('encryption-details').onclick = () => openDialog('crypto-dialog');
 async function loadSessions() {
@@ -140,26 +173,19 @@ async function loadSessions() {
       if (!confirm('Revoke this session? It may be your current session.')) return;
       button.disabled = true;
       try { await api(`sessions/${session.id}/revoke`, {}); await api('me'); await loadSessions(); toast('Session revoked.'); }
-      catch (error) { if (error.status === 401) signedOut(); else { button.disabled = false; toast(error.message); } }
+      catch (error) { if (error.status === 401) signedOut(); else { button.disabled = false; showError(error.message); } }
     };
     row.append(description, button); list.append(row);
   }
 }
-async function settings() { openDialog('settings-dialog'); try { await loadSessions(); } catch (error) { if (error.status === 401) signedOut(); else toast(error.message); } }
+async function settings() { openDialog('settings-dialog'); try { await loadSessions(); } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); } }
 $('security-button').onclick = $('settings-button').onclick = settings;
 $('home-button').onclick = () => { selectConversation(null); };
-$('admin-button').onclick = () => { $('invitation-key').value = ''; $('invitation-output').hidden = true; $('copy-invitation').hidden = true; openDialog('admin-dialog'); };
-$('admin-dialog').addEventListener('close', () => { $('invitation-key').value = ''; });
-$('generate-invitation').onclick = async () => {
-  const button = $('generate-invitation'); button.disabled = true;
-  try { const result = await api('admin/invitations', {}); $('invitation-key').value = result.invitation; $('invitation-output').hidden = false; $('copy-invitation').hidden = false; }
-  catch (error) { toast(error.message); } finally { button.disabled = false; }
-};
-$('copy-invitation').onclick = async () => { try { await navigator.clipboard.writeText($('invitation-key').value); toast('Invitation copied.'); } catch { $('invitation-key').select(); toast('Select and copy the invitation manually.'); } };
+$('admin-button').onclick = () => openDialog('admin-dialog');
 async function signout(all) {
   if (all && !confirm('Sign out every session, including this one?')) return;
   try { await api(all ? 'sessions/revoke-all' : 'logout', {}); signedOut(); toast('Signed out.'); }
-  catch (error) { if (error.status === 401) signedOut(); else toast(error.message); }
+  catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
 }
 $('logout').onclick = () => signout(false); $('revoke-all').onclick = () => signout(true);
 $('menu-button').onclick = () => { const opened = $('workspace').classList.toggle('sidebar-open'); $('menu-button').setAttribute('aria-expanded', String(opened)); };

@@ -39,7 +39,7 @@ type Result<T> = std::result::Result<T, Failure>;
 struct Credentials { username: String, password: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Registration { username: String, password: String, invitation: String }
+struct Registration { username: String, password: String }
 #[derive(Serialize, FromRow)]
 struct User { id: Uuid, username: String, is_admin: bool }
 #[derive(FromRow)]
@@ -104,17 +104,10 @@ async fn session(app: &App, user: Uuid) -> Result<Response> {
 }
 async fn register(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(input): Json<Registration>) -> Result<Response> {
     limit(&app, peer.ip())?;
-    if !valid_credentials(&input.username, &input.password) || input.invitation.len() != 43 { return Err(Failure(StatusCode::BAD_REQUEST)); }
-    // Reject invalid invitations before spending password-hashing resources.
-    let available: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM invitations WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now())")
-        .bind(digest(&input.invitation)).fetch_one(&app.db).await?;
-    if !available { return Err(Failure(StatusCode::FORBIDDEN)); }
+    if !valid_credentials(&input.username, &input.password) { return Err(Failure(StatusCode::BAD_REQUEST)); }
     let permit = app.hashing.clone().try_acquire_owned().map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE))?;
     let hashed = tokio::task::spawn_blocking(move || { let _permit = permit; hash_password(&input.password) }).await.map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?.map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
     let mut tx = app.db.begin().await?;
-    let used = sqlx::query("UPDATE invitations SET consumed_at=now() WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>now()")
-        .bind(digest(&input.invitation)).execute(&mut *tx).await?;
-    if used.rows_affected() != 1 { return Err(Failure(StatusCode::FORBIDDEN)); }
     let id = Uuid::new_v4();
     let created = sqlx::query("INSERT INTO users(id,username,password_hash) VALUES($1,$2,$3)").bind(id).bind(input.username).bind(hashed).execute(&mut *tx).await;
     match created {
@@ -189,8 +182,27 @@ async fn main() -> anyhow::Result<()> {
             sqlx::query("INSERT INTO users(id,username,password_hash,is_admin) VALUES($1,$2,$3,true)").bind(Uuid::new_v4()).bind(username).bind(hashed).execute(&mut *tx).await?;
             tx.commit().await?; println!("Administrator created."); return Ok(());
         }
+        "reset-admin-password" => {
+            use std::io::{self, Write};
+            print!("Existing admin username: "); io::stdout().flush()?;
+            let mut username = String::new(); io::stdin().read_line(&mut username)?;
+            let password = rpassword::prompt_password("New password (hidden): ")?;
+            let confirmation = rpassword::prompt_password("Confirm new password: ")?;
+            if password != confirmation { bail!("Passwords do not match"); }
+            let username = username.trim();
+            if !valid_credentials(username, &password) { bail!("Username: 3–32 lowercase letters/digits/underscore; password: 12–128 bytes"); }
+            let hashed = hash_password(&password)?;
+            let mut tx = db.begin().await?;
+            let id: Option<Uuid> = sqlx::query_scalar("UPDATE users SET password_hash=$2 WHERE username=$1 AND is_admin=true RETURNING id")
+                .bind(username).bind(hashed).fetch_optional(&mut *tx).await?;
+            let id = id.context("No administrator with that username; no account was changed")?;
+            sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
+            tx.commit().await?;
+            println!("Admin password updated. Existing sessions revoked.");
+            return Ok(());
+        }
         "serve" => (),
-        _ => bail!("Expected serve, migrate, invite, or bootstrap-admin"),
+        _ => bail!("Expected serve, migrate, invite, bootstrap-admin, or reset-admin-password"),
     }
     let origin = std::env::var("PUBLIC_ORIGIN").context("PUBLIC_ORIGIN required")?;
     if !origin.starts_with("https://") || origin.ends_with('/') { bail!("PUBLIC_ORIGIN must be an HTTPS origin without trailing slash"); }
