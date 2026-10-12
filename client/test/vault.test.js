@@ -34,6 +34,10 @@ class MemoryStorage {
     if (this.headers.has(account)) throw Object.assign(new Error('Exists'), { code: 'EXISTS' });
     this.headers.set(account, clone(header));
   }
+  async rememberHeader(account, header, signal) {
+    if (signal.aborted) throw Object.assign(new Error('Locked'), { code: 'LOCKED' });
+    this.headers.set(account, clone(header));
+  }
   async compareAndSwap(account, key, record, expected, signal) {
     if (this.beforeCommit) await this.beforeCommit();
     if (signal.aborted) throw Object.assign(new Error('Locked'), { code: 'LOCKED' });
@@ -325,4 +329,34 @@ test('unsupported environment fails explicitly without installing a fallback', a
   const vault = new Vault({ crypto: null, storage: new MemoryStorage() });
   assert.equal(vault.supports(), false);
   await assert.rejects(vault.create(ACCOUNT, PASSWORD), errorCode('UNSUPPORTED'));
+});
+
+test('browser-managed nonextractable key opens automatically after logout and reload', async () => {
+  const { storage, vault } = setup();
+  await vault.browser(ACCOUNT);
+  await vault.write(GROUP, { text: 'automatic browser history' }, 0);
+  const header = storage.headers.get(ACCOUNT);
+  assert.equal(header.mode, 'browser');
+  assert.equal(header.dataKey.extractable, false);
+  await assert.rejects(() => webcrypto.subtle.exportKey('raw', header.dataKey));
+  vault.lock();
+  await assert.rejects(() => vault.read(GROUP), errorCode('LOCKED'));
+  const reloaded = new Vault({ storage, crypto: webcrypto });
+  await reloaded.browser(ACCOUNT);
+  assert.equal((await reloaded.read(GROUP)).value.text, 'automatic browser history');
+  await reloaded.browser(OTHER);
+  assert.equal(await reloaded.read(GROUP), null);
+});
+
+test('existing passphrase vault migrates only after explicit successful unlock without resetting history', async () => {
+  const { storage, vault } = setup();
+  await vault.create(ACCOUNT, PASSWORD);
+  await vault.write(GROUP, { text: 'preserved history' }, 0);
+  vault.lock();
+  await assert.rejects(() => vault.browser(ACCOUNT), errorCode('LEGACY_PASSPHRASE'));
+  await vault.open(ACCOUNT, PASSWORD);
+  await vault.rememberBrowser();
+  vault.lock();
+  await vault.browser(ACCOUNT);
+  assert.equal((await vault.read(GROUP)).value.text, 'preserved history');
 });

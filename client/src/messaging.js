@@ -41,6 +41,7 @@ export class Messaging {
   }
 
   async unlock(account, passphrase, create = false) {
+    const automatic = passphrase === null;
     if (typeof account !== 'string' || !UUID.test(account) || !this.locks) throw new Error('Messaging requires IndexedDB, WebCrypto and Web Locks');
     this.lock();
     const generation = this.generation;
@@ -50,7 +51,8 @@ export class Messaging {
       const remote = await this.request('crypto/device', undefined, live);
       if (create && remote) throw new Error('Messaging keys are unavailable in this browser');
       live();
-      await this.vault[create ? 'create' : 'open'](account, passphrase);
+      if (passphrase === null) await this.vault.browser(account);
+      else await this.vault[create ? 'create' : 'open'](account, passphrase);
       passphrase = null;
       live();
       this.account = account;
@@ -58,7 +60,7 @@ export class Messaging {
         live();
         let record = await this.readRecord(account, live);
         if (!record) {
-          if (!create) throw new Error('Messaging keys are unavailable in this browser');
+          if (!create && (!automatic || remote)) throw new Error('Messaging keys are unavailable in this browser');
           const device = await mls.generateDevice(account, crypto.randomUUID());
           live();
           record = await this.save(account, null, { device, packages: [], pins: [] }, live);

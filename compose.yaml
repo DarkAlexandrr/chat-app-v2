@@ -6,7 +6,7 @@ x-application: &application
     DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/chat
     PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN}
     RUST_LOG: warn
-    MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}
+    MESSAGING_ENABLED: ${MESSAGING_ENABLED:-true}
   depends_on:
     db:
       condition: service_healthy

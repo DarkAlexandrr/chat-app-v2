@@ -55,8 +55,8 @@ export async function browserMessageFlow(assert) {
   };
   let alice = new Messaging(api(accounts[0]));
   const bob = new Messaging(api(accounts[1]));
-  await alice.unlock(accounts[0], 'Alice separate vault passphrase', true);
-  await bob.unlock(accounts[1], 'Bob separate vault passphrase', true);
+  await alice.unlock(accounts[0], null, true);
+  await bob.unlock(accounts[1], null, true);
   bob.lock();
   assert.equal((await alice.sync(group)).status, 'initializing');
   assert.equal((await alice.initialize(group)).status, 'ready');
@@ -64,10 +64,10 @@ export async function browserMessageFlow(assert) {
   await assert.rejects(() => alice.send(group, 'Encrypted offline browser hello'), 'response loss expected');
   alice.lock();
   alice = new Messaging(api(accounts[0]));
-  await alice.unlock(accounts[0], 'Alice separate vault passphrase');
+  await alice.unlock(accounts[0], null);
   assert.equal((await alice.sync(group)).messages[0].status, 'sent');
   assert.equal(events.length, 2);
-  await bob.unlock(accounts[1], 'Bob separate vault passphrase');
+  await bob.unlock(accounts[1], null);
   assert.equal((await bob.sync(group)).messages[0].text, 'Encrypted offline browser hello');
   await bob.send(group, 'Browser reply');
   assert.equal((await alice.sync(group)).messages.at(-1).text, 'Browser reply');

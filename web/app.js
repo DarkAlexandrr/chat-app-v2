@@ -224,11 +224,20 @@ async function loadMessaging() {
         if (!live()) return;
         messaging.client = new Messaging(api);
       }
-      messaging.enabled = true; renderSelected(); syncSelected();
+      messaging.enabled = true;
+      if (!messaging.client.unlocked) {
+        const available = await messaging.client.available(state.user.id);
+        if (!live()) return;
+        if (!available.local && available.device) throw new Error('Messaging keys are unavailable in this browser');
+        await messaging.client.unlock(state.user.id, null, !available.local);
+        if (!live()) return;
+      }
+      renderSelected(); syncSelected();
     } catch (error) {
       if (!live()) return;
+      if (error.code === 'LEGACY_PASSPHRASE') { renderSelected(); openVault(); return; }
       teardownMessaging(); renderSelected();
-      if (error.status === 401) fail(error); else showError(t('msg.loadError'));
+      if (error.status === 401) fail(error); else showError(error.message || t('msg.loadError'));
     }
   })();
   messaging.loading = loading;
@@ -244,7 +253,7 @@ function renderMessaging() {
   $('messaging-view').hidden = !visible;
   $('unsupported-notice').hidden = messaging.enabled;
   if (visible) $('conversation-state').hidden = true;
-  $('messaging-settings').hidden = !messaging.enabled;
+  $('messaging-settings').hidden = true;
   $('vault-state').textContent = t(unlocked ? 'msg.unlocked' : 'msg.locked');
   $('vault-toggle').textContent = t(unlocked ? 'msg.lock' : 'msg.unlock');
   const status = unlocked ? (messaging.result?.status || 'syncing') : 'locked';
@@ -284,8 +293,13 @@ async function runMessaging(method, text) {
   }
   renderMessaging();
   try {
-    const result = await client[method](c.id, text);
+    let result = await client[method](c.id, text);
     if (!live()) return;
+    if (method === 'sync' && ['initializing', 'membership'].includes(result.status)) {
+      try { result = await client[result.status === 'initializing' ? 'initialize' : 'reconcile'](c.id); }
+      catch (error) { if (error.status !== 409) throw error; result = await client.sync(c.id); }
+      if (!live()) return;
+    }
     messaging.result = result;
     const failedSend = messaging.failedSend;
     // A retry can confirm the durable outbox after the original send lost its
@@ -342,6 +356,8 @@ $('vault-form').onsubmit = async event => {
   $('vault-passphrase').value = ''; $('vault-confirm').value = '';
   try {
     await client.unlock(state.user.id, passphrase, messaging.create);
+    if (generation !== state.generation || epoch !== messaging.epoch || client !== messaging.client) return;
+    await client.vault.rememberBrowser();
     if (generation !== state.generation || epoch !== messaging.epoch || client !== messaging.client) return;
     messaging.unlocking = false; $('vault-dialog').close(); renderMessaging(); await syncSelected();
   } catch (error) {

@@ -42,7 +42,19 @@ try {
   await navigator.locks.request(`browser-gate:${group}`, async () => {
     await vault.write(group, { ...restored.value, cursor: 1 }, revision);
   });
+  await vault.rememberBrowser();
   vault.lock();
+  const automatic = new Vault();
+  await automatic.browser(account);
+  assert.equal((await automatic.read(group)).value.cursor, 1);
+  automatic.lock();
+  const freshAccount = crypto.randomUUID(), fresh = new Vault();
+  await fresh.browser(freshAccount);
+  await fresh.write(group, { text: 'automatic IndexedDB key' }, 0);
+  fresh.lock();
+  await fresh.browser(freshAccount);
+  assert.equal((await fresh.read(group)).value.text, 'automatic IndexedDB key');
+  fresh.lock();
   await fetch('/result', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ok: true, browser: navigator.userAgent })

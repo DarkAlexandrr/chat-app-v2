@@ -1,6 +1,9 @@
 /**
  * Local encrypted vault. No passphrase, raw key, MLS state or history is sent to
- * a server or placed in localStorage. The PBKDF2 key only wraps a random data key.
+ * a server or placed in localStorage. Legacy passphrase mode uses PBKDF2 to wrap
+ * a random data key. browser(account) instead persists a nonextractable CryptoKey
+ * in IndexedDB for automatic sign-in; it does NOT protect against browser-profile
+ * theft or same-origin script access. Login is not a cryptographic key wrapper.
  *
  * create(account, passphrase)/open(account, passphrase) unlock this instance.
  * exists(account) only checks for a local header. read(key) returns null or
@@ -66,6 +69,15 @@ function bytes(value, min, max = min) {
   }
 }
 function checkHeader(header, account) {
+  if (header?.mode === 'browser') {
+    shape(header, ['version', 'account', 'mode', 'dataKey']);
+    const key = header.dataKey;
+    if (header.version !== VERSION || header.account !== account || !key ||
+        key.type !== 'secret' || key.extractable !== false || key.algorithm?.name !== 'AES-GCM' ||
+        key.algorithm.length !== 256 || key.usages.length !== 2 ||
+        !key.usages.includes('encrypt') || !key.usages.includes('decrypt')) fail('CORRUPT', 'Invalid browser key');
+    return;
+  }
   shape(header, ['version', 'account', 'kdf', 'salt', 'nonce', 'wrappedKey']);
   if (header.version !== VERSION || header.account !== account) fail('CORRUPT', 'Wrong vault version or account');
   shape(header.kdf, ['name', 'hash', 'iterations']);
@@ -264,6 +276,11 @@ class IndexedDBStorage {
       };
     });
   }
+  rememberHeader(account, header, signal) {
+    return this.transaction('headers', 'readwrite', signal, (store, done) => {
+      store.put(header); done(undefined);
+    });
+  }
   compareAndSwap(account, key, record, expected, signal) {
     return this.transaction('records', 'readwrite', signal, (store, done, abort) => {
       const request = store.get([account, key]);
@@ -327,6 +344,32 @@ export class Vault {
     this.#check(operation);
     return key;
   }
+  async browser(account) {
+    const operation = this.#start(account, 'browser-managed');
+    try {
+      let header = await this.#storage.getHeader(account);
+      this.#check(operation);
+      if (header === null) {
+        const dataKey = await this.#crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        this.#check(operation);
+        try {
+          await this.#storage.createHeader(account, { version: VERSION, account, mode: 'browser', dataKey }, operation.signal);
+        } catch (error) {
+          if (error.code !== 'EXISTS') throw error;
+        }
+        this.#check(operation);
+        header = await this.#storage.getHeader(account);
+        this.#check(operation);
+      }
+      checkHeader(header, account);
+      if (header.mode !== 'browser') fail('LEGACY_PASSPHRASE', 'Existing vault needs its original passphrase once');
+      this.#session = { account, dataKey: header.dataKey };
+      return this;
+    } catch (error) {
+      if (operation.generation === this.#generation) this.lock();
+      throw error;
+    }
+  }
   async create(account, passphrase) {
     const operation = this.#start(account, passphrase);
     let raw;
@@ -383,6 +426,14 @@ export class Vault {
       if (operation.generation === this.#generation) this.lock();
       throw error;
     } finally { raw?.fill(0); passphrase = null; }
+  }
+  async rememberBrowser() {
+    const operation = this.#active();
+    if (!this.#storage.rememberHeader) fail('UNSUPPORTED', 'Browser key storage unavailable');
+    await this.#storage.rememberHeader(operation.account, {
+      version: VERSION, account: operation.account, mode: 'browser', dataKey: operation.dataKey
+    }, operation.signal);
+    this.#check(operation);
   }
   async exists(account) {
     checkId(account);

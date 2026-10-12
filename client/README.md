@@ -51,7 +51,7 @@ Without that variable, vector tests are explicitly **skipped**, not claimed as p
 
 ## Initial limitations
 
-One messaging browser profile per account; no silent device replacement, multi-device support, history transfer, or recovery. The vault uses a separate local passphrase with PBKDF2-SHA256 (600,000 iterations) wrapping a random AES-256-GCM data key. Losing the vault or forgetting that passphrase loses access to its keys/history. Logging in elsewhere does not recover them.
+Messaging now starts automatically after account login, with automatic conversation initialization/reconciliation. One messaging browser profile per account; no silent device replacement, multi-device support, history transfer, or recovery. The browser persists a nonextractable AES-256-GCM CryptoKey in IndexedDB and encrypts local records with it. This is NOT passphrase protection against browser-profile theft or same-origin JavaScript access. Login does not derive/recover encryption keys. Losing browser data loses access to keys/history. Legacy passphrase vaults require their old passphrase once, then migrate the same data key to browser-managed storage without resetting history.
 
 Membership commits are standard public authenticated MLS commits. Message content is private MLS application ciphertext. Public keys, membership, event timing and sizes remain visible to the server. First-contact identity discovery is server-assisted; local pins and optional independently compared fingerprints do not provide key transparency. A compromised web server can replace browser JavaScript.
 
