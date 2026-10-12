@@ -93,3 +93,22 @@ test('lock discards stale sync completion and keeps sending disabled', async () 
   assert.equal(ui.messaging.result, null);
   assert.equal(ui.$('message-list').children.length, 0);
 });
+
+test('chat markup and renderer contain no manual messaging lock/unlock controls', () => {
+  const html = fs.readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="(?:messaging-unlock|vault-toggle|vault-state)"/);
+  assert.doesNotMatch(source, /\$\('(?:messaging-unlock|vault-toggle|vault-state)'\)/);
+});
+
+test('sync automatically initializes and reconciles instead of asking for an unlock', async () => {
+  for (const status of ['initializing', 'membership']) {
+    let called = 0;
+    const method = status === 'initializing' ? 'initialize' : 'reconcile';
+    const client = { unlocked: true, sync: async () => ({ status, messages: [] }),
+      [method]: async () => { called++; return { status: 'ready', messages: [] }; } };
+    const ui = harness(client);
+    await ui.runMessaging('sync');
+    assert.equal(called, 1);
+    assert.equal(ui.canSend(), true);
+  }
+});

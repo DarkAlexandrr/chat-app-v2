@@ -254,12 +254,9 @@ function renderMessaging() {
   $('unsupported-notice').hidden = messaging.enabled;
   if (visible) $('conversation-state').hidden = true;
   $('messaging-settings').hidden = true;
-  $('vault-state').textContent = t(unlocked ? 'msg.unlocked' : 'msg.locked');
-  $('vault-toggle').textContent = t(unlocked ? 'msg.lock' : 'msg.unlock');
-  const status = unlocked ? (messaging.result?.status || 'syncing') : 'locked';
+  const status = unlocked ? (messaging.result?.status || 'syncing') : 'syncing';
   $('messaging-status').textContent = t(`msg.${status}`);
   $('messaging-error').textContent = messaging.error;
-  $('messaging-unlock').hidden = unlocked; $('messaging-unlock').disabled = messaging.unlocking;
   $('fingerprints-button').hidden = !unlocked || !messaging.result;
   const action = $('messaging-action');
   action.hidden = !unlocked || (!messaging.error && !['initializing', 'membership', 'retry', 'waiting'].includes(status));
@@ -338,7 +335,7 @@ async function openVault() {
     messaging.create = !available.local;
     $('vault-form').reset(); $('vault-error').textContent = '';
     $('vault-confirm-field').hidden = !messaging.create; $('vault-confirm').required = messaging.create;
-    $('vault-heading').textContent = $('vault-submit').textContent = t(messaging.create ? 'msg.setup' : 'msg.unlock');
+    $('vault-heading').textContent = $('vault-submit').textContent = t('msg.migrate');
     if (!$('vault-dialog').open) $('vault-dialog').showModal(); $('vault-passphrase').focus();
   } catch (error) { if (generation === state.generation && epoch === messaging.epoch) fail(error); }
   finally {
@@ -376,8 +373,6 @@ $('vault-dialog').addEventListener('close', () => {
 $('vault-dialog').addEventListener('cancel', event => {
   if (messaging.unlocking) { event.preventDefault(); lockMessaging(); }
 });
-$('vault-toggle').onclick = () => messaging.client?.unlocked ? lockMessaging() : openVault();
-$('messaging-unlock').onclick = openVault;
 $('messaging-action').onclick = () => {
   const status = messaging.result?.status;
   runMessaging(status === 'initializing' ? 'initialize' : status === 'membership' ? 'reconcile' : 'sync');

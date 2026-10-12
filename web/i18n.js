@@ -3,6 +3,8 @@
 const STRINGS = {
   en: {
     "msg.title": "Encrypted messaging",
+    "msg.migrate": "Keep existing encrypted history",
+    "msg.migrationInfo": "Enter your old local passphrase once to keep your existing keys and history. Future sign-ins are automatic. Do not enter your account password.",
     "msg.unlock": "Unlock messaging",
     "msg.lock": "Lock messaging",
     "msg.locked": "Messaging is locked. Unlock your local vault to continue.",
@@ -92,6 +94,8 @@ const STRINGS = {
   },
   cs: {
     "msg.title": "Šifrované zprávy",
+    "msg.migrate": "Zachovat dosavadní šifrovanou historii",
+    "msg.migrationInfo": "Jednou zadej původní místní heslovou frázi pro zachování klíčů a historie. Další přihlášení budou automatická. Nezadávej heslo k účtu.",
     "msg.unlock": "Odemknout zprávy",
     "msg.lock": "Zamknout zprávy",
     "msg.locked": "Zprávy jsou zamčené. Odemkni místní trezor.",

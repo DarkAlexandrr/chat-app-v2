@@ -123,7 +123,6 @@
           <p id="messaging-status"></p>
           <p id="messaging-error" class="field-error"></p>
           <div class="messaging-actions">
-            <button id="messaging-unlock" class="button secondary" type="button" data-i18n="msg.unlock"></button>
             <button id="messaging-action" class="button primary" type="button" hidden></button>
             <button id="fingerprints-button" class="button ghost" type="button" data-i18n="msg.verify" hidden></button>
           </div>
@@ -209,8 +208,6 @@
   <section id="messaging-settings" class="settings-section" hidden>
     <h3 data-i18n="msg.title"></h3>
     <p class="muted small" data-i18n="msg.warning"></p>
-    <p id="vault-state" class="muted"></p>
-    <button id="vault-toggle" class="button secondary" type="button"></button>
   </section>
   <section class="settings-section">
     <h3 data-i18n="settings.sessions"></h3>
@@ -224,7 +221,7 @@
   <form id="vault-form">
     <header class="dialog-head"><h2 id="vault-heading"></h2><button type="button" data-close class="icon-button" data-i18n-label="settings.close"><svg class="icon"><use href="#i-close"/></svg></button></header>
     <p class="muted" data-i18n="msg.warning"></p>
-    <p class="muted" data-i18n="msg.separate"></p>
+    <p class="muted" data-i18n="msg.migrationInfo"></p>
     <label class="field"><span data-i18n="msg.passphrase"></span><input id="vault-passphrase" type="password" minlength="12" autocomplete="off" required></label>
     <label id="vault-confirm-field" class="field"><span data-i18n="msg.confirm"></span><input id="vault-confirm" type="password" minlength="12" autocomplete="off"></label>
     <p id="vault-error" class="field-error" role="alert"></p>
