@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const state = { user: null, conversations: [], selected: null, registration: false, socket: null, reconnect: null, refreshTimer: null, generation: 0, retry: 1000 };
+const noFriends = () => ({ friends: [], incoming: [], outgoing: [], blocked: [] });
+const state = { user: null, conversations: [], friends: noFriends(), selected: null, registration: false, socket: null, reconnect: null, refreshTimer: null, generation: 0, retry: 1000 };
 let toastTimer;
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000); }
 function showError(message) {
@@ -18,6 +19,7 @@ async function api(path, body) {
     let detail = {};
     try { detail = await response.json(); } catch {}
     const forbidden = detail.reason === 'origin' ? `Request rejected: this page's address (${location.origin}) does not match the server's configured PUBLIC_ORIGIN.` : 'You do not have permission to do that.';
+    if (typeof detail.message === 'string' && detail.message) { const error = new Error(detail.message); error.status = response.status; throw error; }
     const messages = { 400: path === 'register' ? 'Use a valid username and a password of 12–128 UTF-8 bytes.' : 'Check the conversation name and usernames. All accounts must exist.', 401: path === 'login' ? 'Incorrect username or password. Admin accounts use the same sign-in form.' : 'Your session has expired. Please sign in again.', 403: forbidden, 404: 'Not found or no longer accessible.', 409: 'This username is already taken. Choose another one or sign in.', 429: 'Too many attempts. Wait one minute before trying again.', 503: 'Server is busy. Please try again shortly.' };
     const error = new Error(messages[response.status] || `The server could not complete your request (HTTP ${response.status}). Please try again later.`); error.status = response.status; throw error;
   }
@@ -28,9 +30,9 @@ function element(tag, className, text) { const el = document.createElement(tag);
 function avatar(name) { return name.slice(0, 2).toUpperCase(); }
 function disconnect() { clearTimeout(state.reconnect); clearTimeout(state.refreshTimer); state.reconnect = null; state.refreshTimer = null; if (state.socket) { state.socket.onclose = null; state.socket.close(); state.socket = null; } }
 function signedOut() {
-  disconnect(); state.generation++; state.user = null; state.conversations = []; state.selected = null;
-  $('auth').hidden = false; $('workspace').hidden = true;
-  $('conversation-list').replaceChildren(); $('session-list').replaceChildren(); $('member-list').replaceChildren();
+  disconnect(); state.generation++; state.user = null; state.conversations = []; state.friends = noFriends(); state.selected = null;
+  $('auth').hidden = false; $('workspace').hidden = true; $('friends-view').hidden = true; $('friend-badge').hidden = true;
+  $('conversation-list').replaceChildren(); $('friend-sections').replaceChildren(); $('session-list').replaceChildren(); $('member-list').replaceChildren();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
 }
 async function refreshSession() {
@@ -48,12 +50,13 @@ function renderConversations() {
   const list = $('conversation-list'); list.replaceChildren();
   $('conversation-count').textContent = state.conversations.length;
   const q = $('conversation-filter').value.trim().toLowerCase();
-  const filtered = state.conversations.filter(c => c.title.toLowerCase().includes(q));
+  const filtered = state.conversations.filter(c => title(c).toLowerCase().includes(q));
   for (const c of filtered) {
     const button = element('button', `conversation-item${state.selected === c.id ? ' active' : ''}`);
     button.type = 'button'; button.setAttribute('aria-pressed', String(state.selected === c.id));
-    button.append(element('span', 'avatar', avatar(c.title)));
-    const label = element('div'); label.append(element('strong', '', c.title), element('small', '', `${c.member_count} members · Setup pending`)); button.append(label);
+    button.append(element('span', 'avatar', avatar(title(c))));
+    const detail = c.direct ? ({ ok: 'Direct message', not_friends: 'Not friends' }[c.status] || 'Blocked') : `${c.member_count} members · Group`;
+    const label = element('div'); label.append(element('strong', '', title(c)), element('small', c.status === 'ok' ? '' : 'danger', detail)); button.append(label);
     button.onclick = () => selectConversation(c.id); list.append(button);
   }
   if (!filtered.length) list.append(element('p', 'list-empty', q ? 'No matching conversations.' : 'Your conversations will appear here.'));
@@ -64,20 +67,41 @@ async function refreshConversations() {
     const conversations = await api('conversations');
     if (!state.user || generation !== state.generation) return;
     state.conversations = conversations;
-    if (state.selected && !conversations.some(c => c.id === state.selected)) selectConversation(null);
+    // Re-render so block status changes from the other party show up immediately.
+    if (state.selected && !conversations.some(c => c.id === state.selected)) selectConversation(null); else renderSelected();
     renderConversations();
+    await refreshFriends();
     if (state.selected && !$('member-panel').hidden) await loadMembers();
   } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
 }
+function title(c) { return c.direct && c.peer ? c.peer : c.title; }
+const blockedCopy = {
+  blocked_by_me: ['You blocked this person', 'You can’t chat with someone you have blocked. Unblock them to continue this conversation.', 'Unblock'],
+  blocked_by_them: ['You can’t chat with this person', 'This conversation is unavailable. You can no longer send messages here.', null],
+  not_friends: ['You are no longer friends', 'Send a new friend request to chat again.', 'Send friend request'],
+};
 function selectConversation(id) {
-  state.selected = id; const c = state.conversations.find(c => c.id === id);
-  $('empty-state').hidden = !!c; $('conversation-state').hidden = !c;
-  $('conversation-title').textContent = c ? c.title : 'Your private workspace';
-  $('selected-title').textContent = c ? c.title : '';
-  $('conversation-subtitle').textContent = c ? `${c.member_count} members · Encryption not provisioned` : 'Make room for your people.';
-  $('header-avatar').textContent = c ? avatar(c.title) : 'P';
-  $('members-button').disabled = !c; $('leave-button').hidden = !c;
-  $('member-panel').hidden = true; $('workspace').classList.remove('sidebar-open'); $('menu-button').setAttribute('aria-expanded', 'false'); renderConversations();
+  state.selected = id; if (id) $('friends-view').hidden = true;
+  $('member-panel').hidden = true; $('workspace').classList.remove('sidebar-open'); $('menu-button').setAttribute('aria-expanded', 'false');
+  renderSelected(); renderConversations();
+}
+function renderSelected() {
+  const c = state.conversations.find(c => c.id === state.selected);
+  const friends = !$('friends-view').hidden;
+  const blocked = c && c.status !== 'ok' ? blockedCopy[c.status] : null;
+  $('empty-state').hidden = !!c || friends; $('conversation-state').hidden = !c || !!blocked; $('chat-alert').hidden = !blocked;
+  if (blocked) {
+    $('chat-alert-title').textContent = blocked[0]; $('chat-alert-text').textContent = blocked[1];
+    $('chat-alert-action').hidden = !blocked[2]; $('chat-alert-action').textContent = blocked[2] || '';
+  }
+  $('composer').hidden = !!blocked || friends;
+  $('conversation-title').textContent = friends ? 'Friends' : c ? title(c) : 'Your private workspace';
+  $('selected-title').textContent = c ? title(c) : '';
+  $('conversation-subtitle').textContent = friends ? 'Requests, friends and blocked people.' : !c ? 'Make room for your people.' : c.direct ? (blocked ? 'Chat unavailable' : 'Direct message · Encryption not provisioned') : `${c.member_count} members · Encryption not provisioned`;
+  $('header-avatar').textContent = c ? avatar(title(c)) : 'P';
+  $('members-button').disabled = !c; $('leave-button').hidden = !c || c.direct;
+  $('block-button').hidden = !c || !c.direct || c.status === 'blocked_by_me';
+  $('home-button').classList.toggle('selected', !friends); $('friends-button').classList.toggle('selected', friends);
 }
 async function loadMembers() {
   const selected = state.selected;
@@ -92,6 +116,52 @@ async function loadMembers() {
     }
   } catch (error) { showError(error.message); }
 }
+async function friendAction(path, body, message) {
+  try { await api(path, body ?? {}); if (message) toast(message); await refreshConversations(); }
+  catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+}
+function personRow(person, sub, actions) {
+  const row = element('div', 'friend-row'); row.append(element('span', 'avatar', avatar(person.username)));
+  const description = element('div'); description.append(element('strong', '', person.username), element('small', '', sub)); row.append(description);
+  const buttons = element('div', 'friend-actions');
+  for (const [label, className, handler] of actions) { const button = element('button', className, label); button.type = 'button'; button.onclick = async () => { button.disabled = true; await handler(); button.disabled = false; }; buttons.append(button); }
+  row.append(buttons); return row;
+}
+function confirmBlock(person) {
+  return confirm(`Block ${person.username}? Neither of you will be able to chat in your direct conversation, and they can't send you friend requests.`);
+}
+function renderFriends() {
+  const f = state.friends; const root = $('friend-sections'); root.replaceChildren();
+  $('friend-badge').hidden = !f.incoming.length; $('friend-badge').textContent = f.incoming.length > 9 ? '9+' : String(f.incoming.length);
+  const block = p => [['Block', 'quiet danger', async () => { if (confirmBlock(p)) await friendAction(`friends/${p.id}/block`, {}, `${p.username} blocked.`); }]];
+  const blockedIds = new Set(f.blocked.map(p => p.id));
+  const sections = [
+    ['REQUESTS', f.incoming, p => personRow(p, 'Wants to be your friend', [['Accept', 'primary small-button', () => friendAction(`friends/${p.id}/accept`, {}, `You and ${p.username} are now friends.`)], ['Decline', 'quiet', () => friendAction(`friends/${p.id}/remove`, {}, 'Request declined.')], ...block(p)])],
+    ['FRIENDS', f.friends.filter(p => !blockedIds.has(p.id)), p => personRow(p, 'Friend', [['Message', 'quiet', async () => { await refreshConversations(); if (p.conversation_id) selectConversation(p.conversation_id); }], ['Remove', 'quiet', async () => { if (confirm(`Remove ${p.username} from your friends? You won't be able to chat until one of you sends a new request.`)) await friendAction(`friends/${p.id}/remove`, {}, 'Friend removed.'); }], ...block(p)])],
+    ['SENT', f.outgoing, p => personRow(p, 'Request pending', [['Cancel', 'quiet', () => friendAction(`friends/${p.id}/remove`, {}, 'Request cancelled.')]])],
+    ['BLOCKED', f.blocked, p => personRow(p, 'Blocked', [['Unblock', 'quiet', () => friendAction(`friends/${p.id}/unblock`, {}, `${p.username} unblocked.`)]])],
+  ];
+  for (const [heading, people, render] of sections) {
+    if (!people.length && heading !== 'FRIENDS') continue;
+    const section = element('section', 'friend-section'); section.append(element('div', 'section-label', `${heading} · ${people.length}`));
+    if (!people.length) section.append(element('p', 'list-empty', 'No friends yet. Send a request above.'));
+    for (const person of people) section.append(render(person));
+    root.append(section);
+  }
+}
+async function refreshFriends() {
+  const generation = state.generation;
+  try {
+    const friends = await api('friends');
+    if (!state.user || generation !== state.generation) return;
+    state.friends = friends; renderFriends();
+  } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+}
+function showFriends() {
+  state.selected = null; $('friends-view').hidden = false; $('member-panel').hidden = true;
+  $('workspace').classList.remove('sidebar-open'); renderSelected(); renderConversations(); refreshFriends();
+}
+function peerOf(c) { return { id: c.peer_id, username: c.peer }; }
 function connect() {
   if (!state.user || state.socket || state.reconnect) return;
   const generation = state.generation;
@@ -159,7 +229,7 @@ $('conversation-form').onsubmit = async event => {
   const usernames = [...new Set(event.target.elements.usernames.value.split(',').map(s => s.trim()).filter(Boolean))];
   try {
     const conversation = await api('conversations', { title: event.target.elements.title.value.trim(), usernames });
-    $('new-dialog').close(); event.target.reset(); await refreshConversations(); selectConversation(conversation.id); toast('Conversation created. Encryption setup is still pending.');
+    $('new-dialog').close(); event.target.reset(); await refreshConversations(); selectConversation(conversation.id); toast('Group created. Encryption setup is still pending.');
   } catch (error) { $('new-status').textContent = error.message; if (error.status === 401) signedOut(); showError(error.message); }
   finally { button.disabled = false; }
 };
@@ -188,7 +258,34 @@ async function loadSessions() {
 }
 async function settings() { openDialog('settings-dialog'); try { await loadSessions(); } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); } }
 $('security-button').onclick = $('settings-button').onclick = settings;
-$('home-button').onclick = () => { selectConversation(null); };
+$('home-button').onclick = () => { $('friends-view').hidden = true; selectConversation(null); };
+$('friends-button').onclick = showFriends;
+$('friend-form').onsubmit = async event => {
+  event.preventDefault(); const button = event.target.querySelector('[type=submit]'); if (button.disabled) return;
+  const username = $('friend-username').value.trim().toLowerCase();
+  if (!/^[a-z0-9_]{3,32}$/.test(username)) { showError('Usernames contain 3–32 lowercase letters, numbers or underscores.'); return; }
+  button.disabled = true;
+  try {
+    const result = await api('friends/requests', { username });
+    $('friend-username').value = '';
+    toast(result && result.accepted ? `${username} had already asked you. You are now friends.` : `Friend request sent to ${username}.`);
+    await refreshConversations();
+  } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+  finally { button.disabled = false; }
+};
+$('block-button').onclick = async () => {
+  const c = state.conversations.find(c => c.id === state.selected);
+  if (!c || !c.direct || !confirmBlock(peerOf(c))) return;
+  await friendAction(`friends/${c.peer_id}/block`, {}, `${c.peer} blocked.`);
+};
+$('chat-alert-action').onclick = async () => {
+  const c = state.conversations.find(c => c.id === state.selected); if (!c) return;
+  if (c.status === 'blocked_by_me') await friendAction(`friends/${c.peer_id}/unblock`, {}, `${c.peer} unblocked.`);
+  else if (c.status === 'not_friends') {
+    try { const r = await api('friends/requests', { username: c.peer }); toast(r && r.accepted ? `You and ${c.peer} are friends again.` : `Friend request sent to ${c.peer}.`); await refreshConversations(); }
+    catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+  }
+};
 $('admin-button').onclick = () => openDialog('admin-dialog');
 async function signout(all) {
   if (all && !confirm('Sign out every session, including this one?')) return;

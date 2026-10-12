@@ -20,16 +20,27 @@ async fn capabilities(State(app): State<App>, headers: HeaderMap) -> Result<Json
     Ok(Json(serde_json::json!({"messaging":false,"attachments":false,"calls":false,"audit":false,"reason":"MLS integration and verification are required before messaging can be enabled."})))
 }
 #[derive(Serialize, FromRow)]
-struct Conversation { id: Uuid, title: String, owner_id: Option<Uuid>, created_at: DateTime<Utc>, member_count: i64 }
+struct Conversation { id: Uuid, title: String, owner_id: Option<Uuid>, created_at: DateTime<Utc>, member_count: i64, direct: bool, peer_id: Option<Uuid>, peer: Option<String>, status: String }
+/// For direct conversations, `status` says whether the pair may chat: ok, blocked_by_me, blocked_by_them or not_friends.
 async fn conversations(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<Conversation>>> {
     let user = current(&app, &headers).await?;
-    Ok(Json(sqlx::query_as::<_, Conversation>("SELECT c.id,c.title,c.owner_id,c.created_at,(SELECT count(*) FROM members WHERE conversation_id=c.id) AS member_count FROM conversations c JOIN members m ON m.conversation_id=c.id WHERE m.user_id=$1 ORDER BY c.created_at DESC,c.id DESC LIMIT 200")
+    Ok(Json(sqlx::query_as::<_, Conversation>(
+        "SELECT x.id,x.title,x.owner_id,x.created_at,x.member_count,x.peer_id IS NOT NULL AS direct,x.peer_id,u.username AS peer, \
+         CASE WHEN x.peer_id IS NULL THEN 'ok' \
+              WHEN EXISTS(SELECT 1 FROM blocks WHERE blocker_id=$1 AND blocked_id=x.peer_id) THEN 'blocked_by_me' \
+              WHEN EXISTS(SELECT 1 FROM blocks WHERE blocker_id=x.peer_id AND blocked_id=$1) THEN 'blocked_by_them' \
+              WHEN NOT EXISTS(SELECT 1 FROM friendships WHERE user_low=x.direct_low AND user_high=x.direct_high AND status='accepted') THEN 'not_friends' \
+              ELSE 'ok' END AS status \
+         FROM (SELECT c.*,(SELECT count(*) FROM members WHERE conversation_id=c.id) AS member_count, \
+               CASE WHEN c.direct_low=$1 THEN c.direct_high WHEN c.direct_high=$1 THEN c.direct_low END AS peer_id \
+               FROM conversations c JOIN members m ON m.conversation_id=c.id WHERE m.user_id=$1) x \
+         LEFT JOIN users u ON u.id=x.peer_id ORDER BY x.created_at DESC,x.id DESC LIMIT 200")
         .bind(user.id).fetch_all(&app.db).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewConversation { title: String, usernames: Vec<String> }
-async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(input): Json<NewConversation>) -> Result<Json<Conversation>> {
+async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(input): Json<NewConversation>) -> Result<Response> {
     let user = current(&app, &headers).await?;
     limit(&app, peer.ip())?;
     let title = input.title.trim();
@@ -45,6 +56,13 @@ async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAdd
     if count >= 100 { return Err(Failure(StatusCode::TOO_MANY_REQUESTS)); }
     let found = sqlx::query_as::<_, User>("SELECT id,username,is_admin FROM users WHERE username=ANY($1)").bind(&usernames).fetch_all(&mut *tx).await?;
     if found.len() != usernames.len() { return Err(Failure(StatusCode::BAD_REQUEST)); }
+    // Groups may only include accepted friends of the creator with no block in either direction.
+    let others: Vec<Uuid> = found.iter().map(|u| u.id).filter(|id| *id != user.id).collect();
+    let allowed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unnest($2::uuid[]) AS o(id) WHERE EXISTS(SELECT 1 FROM friendships f WHERE f.user_low=LEAST($1,o.id) AND f.user_high=GREATEST($1,o.id) AND f.status='accepted') \
+         AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=o.id) OR (b.blocker_id=o.id AND b.blocked_id=$1))")
+        .bind(user.id).bind(&others).fetch_one(&mut *tx).await?;
+    if allowed != others.len() as i64 { return Ok(friends::refuse(StatusCode::FORBIDDEN, "You can only add your friends to a conversation.")); }
     let mut ids: Vec<Uuid> = found.into_iter().map(|u| u.id).collect();
     ids.push(user.id); ids.sort(); ids.dedup();
     if ids.len() < 2 { return Err(Failure(StatusCode::BAD_REQUEST)); }
@@ -57,7 +75,7 @@ async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAdd
     tx.commit().await?;
     let member_count = ids.len() as i64;
     notify(&app, ids);
-    Ok(Json(Conversation { id, title: title.into(), owner_id: Some(user.id), created_at, member_count }))
+    Ok(Json(Conversation { id, title: title.into(), owner_id: Some(user.id), created_at, member_count, direct: false, peer_id: None, peer: None, status: "ok".into() }).into_response())
 }
 async fn require_member(app: &App, id: Uuid, user: Uuid) -> Result<()> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM members WHERE conversation_id=$1 AND user_id=$2)").bind(id).bind(user).fetch_one(&app.db).await?;
@@ -71,21 +89,24 @@ async fn members(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMa
     require_member(&app, id, user.id).await?;
     Ok(Json(sqlx::query_as::<_, Member>("SELECT u.id,u.username FROM users u JOIN members m ON m.user_id=u.id WHERE m.conversation_id=$1 ORDER BY u.username LIMIT 32").bind(id).fetch_all(&app.db).await?))
 }
-async fn leave(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<StatusCode> {
+async fn leave(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<Response> {
     let user = current(&app, &headers).await?;
     let mut tx = app.db.begin().await?;
-    let owner: Option<Option<Uuid>> = sqlx::query_scalar("SELECT owner_id FROM conversations WHERE id=$1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
+    let row: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as("SELECT owner_id,direct_low FROM conversations WHERE id=$1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
     let deleted = sqlx::query("DELETE FROM members WHERE conversation_id=$1 AND user_id=$2").bind(id).bind(user.id).execute(&mut *tx).await?;
     if deleted.rows_affected() != 1 { return Err(Failure(StatusCode::NOT_FOUND)); }
+    // Returning early drops the transaction, which rolls back the membership delete.
+    if matches!(row, Some((_, Some(_)))) { return Ok(friends::refuse(StatusCode::BAD_REQUEST, "Direct messages cannot be left. Remove or block the friend instead.")); }
+    let owner = row.and_then(|(owner, _)| owner);
     let mut affected: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM members WHERE conversation_id=$1 ORDER BY user_id").bind(id).fetch_all(&mut *tx).await?;
     if affected.is_empty() {
         sqlx::query("DELETE FROM conversations WHERE id=$1").bind(id).execute(&mut *tx).await?;
-    } else if owner.flatten() == Some(user.id) {
+    } else if owner == Some(user.id) {
         sqlx::query("UPDATE conversations SET owner_id=$2 WHERE id=$1").bind(id).bind(affected[0]).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     affected.push(user.id); notify(&app, affected);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 #[derive(Deserialize)]
 struct Search { q: String }

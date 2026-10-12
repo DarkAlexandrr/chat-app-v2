@@ -11,6 +11,7 @@ use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use tokio::sync::Semaphore;
 use tower_http::services::ServeDir;
 use uuid::Uuid;
+mod friends;
 mod workspace;
 
 #[derive(Clone)]
@@ -55,8 +56,11 @@ fn token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 fn digest(value: &str) -> Vec<u8> { Sha256::digest(value.as_bytes()).to_vec() }
+fn valid_username(username: &str) -> bool {
+    (3..=32).contains(&username.len()) && username.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
 fn valid_credentials(username: &str, password: &str) -> bool {
-    (3..=32).contains(&username.len()) && username.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && (12..=128).contains(&password.len())
+    valid_username(username) && (12..=128).contains(&password.len())
 }
 fn hash_password(password: &str) -> anyhow::Result<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -242,6 +246,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/sessions/revoke-all", post(revoke))
         .route("/api/messages", get(blocked).post(blocked))
         .merge(workspace::routes())
+        .merge(friends::routes())
         .fallback_service(ServeDir::new("/app/web"))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(), secure))
