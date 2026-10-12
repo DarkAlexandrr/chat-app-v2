@@ -1,27 +1,218 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Private Chat</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#1e1f22">
+<title>Private Chat</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/i18n.js" defer></script>
+<script src="/app.js" defer></script>
+</head>
 <body>
-<section id="auth" class="auth-layout">
-  <div class="auth-story"><a class="brand" href="/"><span class="brand-mark">P</span> private<span>chat</span></a><div><span class="eyebrow">YOUR CONVERSATIONS, SIMPLIFIED</span><h1>One workspace.<br>Your people.</h1><p>A clear, focused place to connect. Create your account or sign in to continue.</p><div class="story-tags"><span>No tracking scripts</span><span>HTTPS connection</span></div></div><small>Development build · Encrypted messaging not yet available</small></div>
-  <div class="auth-card"><span class="eyebrow">ACCOUNT ACCESS</span><h2 id="auth-heading">Sign in</h2><p id="auth-description" class="muted">Enter your username and password to continue.</p><div class="tabs" role="group" aria-label="Account access"><button id="login-tab" class="active" type="button" aria-pressed="true">Sign in</button><button id="register-tab" type="button" aria-pressed="false">Sign up</button></div><form id="auth-form" novalidate><label>Username<input name="username" autocomplete="username" pattern="[a-z0-9_]{3,32}" minlength="3" maxlength="32" required placeholder="your_username" aria-describedby="username-help"></label><small id="username-help" class="muted">3–32 lowercase letters, numbers or underscores.</small><label>Password<div class="password-field"><input id="password" name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required placeholder="Your password" aria-describedby="password-help"><button id="show-password" type="button" aria-controls="password" aria-pressed="false">Show</button></div></label><small id="password-help" class="muted">12–128 UTF-8 bytes. Use a unique, strong password.</small><label id="confirm-field" hidden>Confirm password<input name="confirmation" type="password" autocomplete="new-password" maxlength="128" placeholder="Repeat your password"></label><button id="submit" class="primary wide" type="submit">Sign in</button></form><p id="auth-status" class="error" role="status"></p><p id="admin-help" class="auth-help">Administrator? Sign in here using the account created on your VPS. There is no separate admin login.</p><div class="security-note">Encrypted message sending is not available in this development build.</div></div>
-</section>
-<div id="workspace" class="workspace" hidden>
-  <nav class="rail" aria-label="Workspace navigation"><span class="brand-mark">P</span><button id="home-button" class="rail-button selected" aria-label="Conversations">▤</button><button id="friends-button" class="rail-button rail-friends" aria-label="Friends">☺<span id="friend-badge" class="badge" hidden></span></button><button id="security-button" class="rail-button" aria-label="Account security">⚙</button><button id="admin-button" class="rail-button" aria-label="Administrator account" hidden>♙</button><div class="rail-spacer"></div><button id="theme-button" class="rail-button" aria-label="Toggle color theme">◐</button><button id="logout" class="rail-button" aria-label="Sign out">↪</button></nav>
-  <aside id="sidebar" class="sidebar"><div class="sidebar-top"><div class="brand compact">private<span>chat</span></div><span class="version">DEV</span></div><div class="workspace-label"><span>YOUR WORKSPACE</span><span id="connection" class="connection">Connecting</span></div><button id="new-conversation" class="new-button">＋ New group</button><label class="search-label"><span class="sr-only">Filter conversations</span><input id="conversation-filter" placeholder="Find a conversation…" autocomplete="off"></label><div class="section-label">CONVERSATIONS <span id="conversation-count">0</span></div><div id="conversation-list" class="conversation-list"></div><div class="sidebar-bottom"><span id="self-avatar" class="avatar"></span><div><strong id="self-name"></strong><small>Account signed in</small></div><button id="settings-button" class="icon-button" aria-label="Account settings">⚙</button></div></aside>
-  <main class="main"><header class="chat-header"><button id="menu-button" class="icon-button mobile-only" aria-label="Toggle conversations" aria-expanded="false">☰</button><span id="header-avatar" class="avatar">P</span><div class="header-title"><h2 id="conversation-title">Your private workspace</h2><p id="conversation-subtitle">Make room for your people.</p></div><button id="members-button" class="quiet" disabled>Members</button><button id="block-button" class="quiet danger" hidden>Block</button><button id="leave-button" class="quiet danger" hidden>Leave</button></header><div class="development-banner"><span class="dot"></span> Development build <span class="banner-separator">/</span> Encryption verification pending</div>
-    <section id="empty-state" class="empty-state"><div class="empty-symbol">✦</div><span class="eyebrow">START SOMETHING GOOD</span><h1>A place for your people.</h1><p>Add friends to start a direct conversation, or create a group.<br>Your workspace is ready; encrypted messaging is not enabled yet.</p><button id="empty-create" class="primary">＋ Create group</button><div class="feature-notes"><span>Simple account access</span><span>No tracking scripts</span><span>No plaintext fallback</span></div></section>
-    <section id="conversation-state" class="empty-state" hidden><div class="empty-symbol">◇</div><span class="eyebrow">CONVERSATION READY</span><h1 id="selected-title"></h1><p>Membership is ready. Sending messages requires the verified MLS client integration. Nothing you type will be sent as plaintext.</p><button id="encryption-details" class="quiet">What is still needed?</button></section>
-    <section id="chat-alert" class="empty-state" hidden><div class="chat-alert" role="alert"><div class="empty-symbol">⊘</div><h2 id="chat-alert-title"></h2><p id="chat-alert-text"></p><button id="chat-alert-action" class="primary" hidden></button></div></section>
-    <section id="friends-view" class="friends-view" hidden><div class="friends-inner"><span class="eyebrow">FRIENDS</span><h1>Your people</h1><p class="muted">Send a friend request by username. Once they accept, a direct conversation opens for you both.</p><form id="friend-form" class="friend-form" novalidate><label class="sr-only" for="friend-username">Username</label><input id="friend-username" name="username" autocomplete="off" maxlength="32" placeholder="Add a friend by username"><button class="primary" type="submit">Send request</button></form><div id="friend-sections"></div></div></section>
-    <footer id="composer" class="composer"><div class="composer-box"><button disabled aria-label="Attachments unavailable">＋</button><textarea id="composer-input" disabled rows="1" aria-label="Message composer unavailable" placeholder="Encrypted messaging is not available in this build"></textarea><button disabled aria-label="Sending unavailable">↑</button></div><small>Messages, attachments and calls are disabled—not simulated.</small></footer>
-  </main>
-  <aside id="member-panel" class="member-panel" hidden><div class="panel-heading"><h3>Members</h3><button id="close-members" class="icon-button" aria-label="Close members">×</button></div><p class="muted small">Account membership, not verified device identity.</p><div id="member-list"></div></aside>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.6c-.6.5-1.3.1-1.3-.6V16A2.5 2.5 0 0 1 4 13.5z"/></symbol>
+  <symbol id="i-friends" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19c.4-3.6 3-5.5 6.5-5.5s6.1 1.9 6.5 5.5"/><path d="M15.5 4.8a3.4 3.4 0 0 1 0 6.4M18 13.8c2 .7 3.2 2.4 3.5 5.2"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-members" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.5-4 3.3-6 7-6s6.5 2 7 6"/></symbol>
+  <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-leave" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4.5 12 20 4.5 15.5 20l-3-6.5z"/><path d="m12.5 13.5 7.5-9"/></symbol>
+  <symbol id="i-attach" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9.5 4 8 20M16 4l-1.5 16M4.5 9h16M3.5 15h16"/></symbol>
+</svg>
+
+<main id="auth" class="auth">
+  <div class="auth-top">
+    <div class="brand"><span class="brand-mark">P</span><span>Private Chat</span></div>
+    <div class="lang-switch" role="group" aria-label="Language"><button type="button" data-lang="cs">CZ</button><button type="button" data-lang="en">EN</button></div>
+  </div>
+  <div class="auth-card">
+    <h1 id="auth-heading" data-i18n="auth.title"></h1>
+    <p id="auth-description" class="muted" data-i18n="auth.subtitle"></p>
+    <div class="segmented" role="tablist">
+      <button id="login-tab" type="button" role="tab" aria-selected="true" class="active" data-i18n="auth.signIn"></button>
+      <button id="register-tab" type="button" role="tab" aria-selected="false" data-i18n="auth.signUp"></button>
+    </div>
+    <form id="auth-form" novalidate>
+      <label class="field"><span data-i18n="auth.username"></span>
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required aria-describedby="username-help">
+        <small id="username-help" data-i18n="auth.usernameHint"></small>
+      </label>
+      <label class="field"><span data-i18n="auth.password"></span>
+        <span class="password-field">
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128" required aria-describedby="password-help">
+          <button id="show-password" type="button" aria-controls="password" aria-pressed="false" data-i18n="auth.show"></button>
+        </span>
+        <small id="password-help" data-i18n="auth.passwordHint"></small>
+      </label>
+      <label id="confirm-field" class="field" hidden><span data-i18n="auth.confirm"></span>
+        <input name="confirmation" type="password" autocomplete="new-password" maxlength="128">
+      </label>
+      <p id="auth-status" class="field-error" role="status"></p>
+      <button id="submit" class="button primary block" type="submit" data-i18n="auth.signIn"></button>
+    </form>
+    <p id="admin-help" class="auth-foot" data-i18n="auth.admin"></p>
+  </div>
+</main>
+
+<div id="workspace" class="workspace" data-view="chats" hidden>
+  <nav class="rail" aria-label="Main">
+    <span class="brand-mark rail-logo">P</span>
+    <span class="rail-divider"></span>
+    <button id="home-button" class="rail-button active" type="button" data-i18n-label="nav.chats"><svg class="icon"><use href="#i-chat"/></svg></button>
+    <button id="friends-button" class="rail-button" type="button" data-i18n-label="nav.friends"><svg class="icon"><use href="#i-friends"/></svg><span class="badge" data-friend-badge hidden></span></button>
+    <span class="rail-spacer"></span>
+    <button id="settings-button" class="rail-button" type="button" data-i18n-label="nav.settings"><svg class="icon"><use href="#i-settings"/></svg></button>
+  </nav>
+
+  <aside class="sidebar">
+    <header class="sidebar-head">
+      <h2 class="sidebar-title" data-i18n="nav.chats"></h2>
+      <button id="new-conversation" class="icon-button" type="button" data-i18n-label="side.newGroup"><svg class="icon"><use href="#i-plus"/></svg></button>
+    </header>
+    <label class="search"><svg class="icon"><use href="#i-search"/></svg><span class="sr-only" data-i18n="side.search"></span><input id="conversation-filter" type="search" autocomplete="off" data-i18n-placeholder="side.search"></label>
+    <div id="conversation-list" class="conversation-list"></div>
+    <footer class="user-bar">
+      <span id="self-avatar" class="avatar"><span class="presence"></span></span>
+      <div class="user-meta"><strong id="self-name"></strong><small id="connection" data-i18n="side.reconnecting"></small></div>
+      <button id="user-settings" class="icon-button" type="button" data-i18n-label="nav.settings"><svg class="icon"><use href="#i-settings"/></svg></button>
+    </footer>
+  </aside>
+
+  <section class="main">
+    <header class="chat-header">
+      <button id="back-button" class="icon-button back" type="button" data-i18n-label="nav.back"><svg class="icon"><use href="#i-back"/></svg></button>
+      <span id="header-avatar" class="avatar small" hidden></span>
+      <span id="header-icon" class="header-icon"><svg class="icon"><use href="#i-chat"/></svg></span>
+      <div class="header-title"><h1 id="conversation-title"></h1><p id="conversation-subtitle"></p></div>
+      <div class="header-actions">
+        <button id="members-button" class="icon-button" type="button" data-i18n-label="chat.membersButton" hidden><svg class="icon"><use href="#i-members"/></svg></button>
+        <button id="block-button" class="icon-button danger" type="button" data-i18n-label="chat.block" hidden><svg class="icon"><use href="#i-block"/></svg></button>
+        <button id="leave-button" class="icon-button danger" type="button" data-i18n-label="chat.leave" hidden><svg class="icon"><use href="#i-leave"/></svg></button>
+      </div>
+    </header>
+
+    <div class="content">
+      <section id="empty-state" class="placeholder">
+        <div class="placeholder-art"><svg class="icon"><use href="#i-chat"/></svg></div>
+        <h2 data-i18n="home.title"></h2>
+        <p data-i18n="home.text"></p>
+        <button id="empty-add-friend" class="button primary" type="button" data-i18n="home.addFriend"></button>
+      </section>
+
+      <section id="conversation-state" class="chat-start" hidden>
+        <div class="chat-start-inner">
+          <span id="start-avatar" class="avatar huge"></span>
+          <h2 id="selected-title"></h2>
+          <p id="start-text" class="muted"></p>
+          <div class="notice"><svg class="icon"><use href="#i-lock"/></svg><span data-i18n="chat.pending"></span></div>
+        </div>
+      </section>
+
+      <section id="chat-alert" class="placeholder" hidden>
+        <div class="alert-card" role="alert">
+          <div class="alert-icon"><svg class="icon"><use href="#i-block"/></svg></div>
+          <h2 id="chat-alert-title"></h2>
+          <p id="chat-alert-text"></p>
+          <button id="chat-alert-action" class="button primary" type="button" hidden></button>
+        </div>
+      </section>
+
+      <section id="friends-view" class="friends" hidden>
+        <div class="friends-tabs" role="tablist">
+          <button type="button" role="tab" class="tab active" data-tab="all" data-i18n="friends.all"></button>
+          <button type="button" role="tab" class="tab" data-tab="pending"><span data-i18n="friends.pending"></span><span class="badge inline" data-friend-badge hidden></span></button>
+          <button type="button" role="tab" class="tab" data-tab="blocked" data-i18n="friends.blocked"></button>
+          <button type="button" role="tab" class="tab tab-add" data-tab="add" data-i18n="friends.add"></button>
+        </div>
+        <div class="friends-body">
+          <form id="friend-form" class="add-friend" novalidate hidden>
+            <h2 data-i18n="friends.addTitle"></h2>
+            <p class="muted" data-i18n="friends.addText"></p>
+            <div class="add-friend-row">
+              <label class="sr-only" for="friend-username" data-i18n="auth.username"></label>
+              <input id="friend-username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" data-i18n-placeholder="friends.addPlaceholder">
+              <button class="button primary" type="submit" data-i18n="friends.send"></button>
+            </div>
+          </form>
+          <div id="friend-sections"></div>
+        </div>
+      </section>
+    </div>
+
+    <footer id="composer" class="composer" hidden>
+      <div class="composer-box">
+        <button class="composer-btn" type="button" disabled data-i18n-label="chat.composerOff"><svg class="icon"><use href="#i-attach"/></svg></button>
+        <textarea id="composer-input" rows="1" disabled></textarea>
+        <button class="composer-btn" type="button" disabled data-i18n-label="chat.composerOff"><svg class="icon"><use href="#i-send"/></svg></button>
+      </div>
+    </footer>
+  </section>
+
+  <aside id="member-panel" class="member-panel" hidden>
+    <header class="panel-head"><h3 data-i18n="members.title"></h3><button id="close-members" class="icon-button" type="button" data-i18n-label="settings.close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <div id="member-list"></div>
+  </aside>
+  <div id="scrim" class="scrim" hidden></div>
+
+  <nav class="tabbar" aria-label="Main">
+    <button type="button" class="tabbar-item active" data-nav="chats"><svg class="icon"><use href="#i-chat"/></svg><span data-i18n="nav.chats"></span></button>
+    <button type="button" class="tabbar-item" data-nav="friends"><svg class="icon"><use href="#i-friends"/></svg><span data-i18n="nav.friends"></span><span class="badge" data-friend-badge hidden></span></button>
+    <button type="button" class="tabbar-item" data-nav="settings"><svg class="icon"><use href="#i-settings"/></svg><span data-i18n="nav.settings"></span></button>
+  </nav>
 </div>
-<dialog id="new-dialog"><form id="conversation-form"><div class="dialog-heading"><h2>New group</h2><button type="button" data-close class="icon-button" aria-label="Close">×</button></div><p class="muted">Create a group with up to 31 of your friends. Titles and membership are visible to the server.</p><label>Group name<input name="title" maxlength="80" required placeholder="A name for your group"></label><label>Friends<input name="usernames" required maxlength="1055" placeholder="alex, sam, jordan" autocomplete="off"></label><small class="muted">Comma-separated usernames. Everyone must be your friend.</small><p id="new-status" class="error" role="status"></p><button class="primary wide" type="submit">Create group</button></form></dialog>
-<dialog id="settings-dialog"><div class="dialog-heading"><h2>Account & security</h2><button type="button" data-close class="icon-button" aria-label="Close">×</button></div><p class="muted">Login sessions are not cryptographic devices. Revoking a session signs it out; device-key management is not implemented.</p><h3>Active sessions</h3><div id="session-list"></div><button id="revoke-all" class="quiet danger wide">Sign out all sessions</button></dialog>
-<dialog id="admin-dialog"><div class="dialog-heading"><h2>Administrator account</h2><button type="button" data-close class="icon-button" aria-label="Close">×</button></div><p class="muted">You are signed in with administrator privileges. Normal sign-up never grants administrator access.</p><p class="security-note">Message access and encrypted audit logging are not implemented. Administrator access does not provide message decryption keys.</p></dialog>
-<dialog id="crypto-dialog"><div class="dialog-heading"><h2>Privacy without shortcuts.</h2><button type="button" data-close class="icon-button" aria-label="Close">×</button></div><p>Before messaging is enabled, the client needs a maintained MLS implementation, device enrollment, membership/epoch handling, identity verification, recovery rules, and interoperability tests.</p><p class="muted">This build does not substitute a homemade encryption protocol. A compromised web server can also replace browser code, so E2EE alone is not protection against every server compromise.</p></dialog>
-<dialog id="error-dialog" class="error-popup" aria-labelledby="error-heading" aria-describedby="error-message"><div class="dialog-heading"><h2 id="error-heading">Something went wrong</h2><button type="button" data-close class="icon-button" aria-label="Close error">×</button></div><p id="error-message"></p><button type="button" data-close class="primary wide">Got it</button></dialog>
+
+<dialog id="new-dialog" class="sheet">
+  <form id="conversation-form" novalidate>
+    <header class="dialog-head"><h2 data-i18n="group.title"></h2><button type="button" data-close class="icon-button" data-i18n-label="settings.close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+    <p class="muted" data-i18n="group.text"></p>
+    <label class="field"><span data-i18n="group.name"></span><input name="title" maxlength="80" data-i18n-placeholder="group.namePlaceholder"></label>
+    <fieldset class="field"><legend data-i18n="group.members"></legend><div id="group-friends" class="pick-list"></div></fieldset>
+    <footer class="dialog-foot"><button type="button" data-close class="button ghost" data-i18n="confirm.cancel"></button><button class="button primary" type="submit" data-i18n="group.create"></button></footer>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog" class="sheet wide">
+  <header class="dialog-head"><h2 data-i18n="settings.title"></h2><button type="button" data-close class="icon-button" data-i18n-label="settings.close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+  <section class="settings-section">
+    <h3 data-i18n="settings.account"></h3>
+    <div class="account-card"><span id="settings-avatar" class="avatar large"></span><div><strong id="settings-name"></strong><small id="settings-role" class="muted"></small></div><button id="logout" class="button ghost" type="button" data-i18n="settings.signOut"></button></div>
+    <p id="admin-note" class="notice" hidden><svg class="icon"><use href="#i-lock"/></svg><span data-i18n="settings.adminText"></span></p>
+  </section>
+  <section class="settings-section">
+    <h3 data-i18n="settings.appearance"></h3>
+    <div class="setting-row"><span data-i18n="settings.theme"></span><div class="segmented small" role="group"><button type="button" data-theme-choice="dark" data-i18n="settings.dark"></button><button type="button" data-theme-choice="light" data-i18n="settings.light"></button></div></div>
+    <div class="setting-row"><span data-i18n="settings.language"></span><div class="segmented small" role="group"><button type="button" data-lang="cs">Čeština</button><button type="button" data-lang="en">English</button></div></div>
+  </section>
+  <section class="settings-section">
+    <h3 data-i18n="settings.sessions"></h3>
+    <p class="muted small" data-i18n="settings.sessionsText"></p>
+    <div id="session-list" class="session-list"></div>
+    <button id="revoke-all" class="button danger-ghost block" type="button" data-i18n="settings.signOutAll"></button>
+  </section>
+</dialog>
+
+<dialog id="confirm-dialog" class="sheet narrow">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text" class="muted"></p>
+  <footer class="dialog-foot"><button id="confirm-cancel" type="button" class="button ghost" data-i18n="confirm.cancel"></button><button id="confirm-ok" type="button" class="button danger"></button></footer>
+</dialog>
+
+<dialog id="error-dialog" class="sheet narrow" aria-labelledby="error-heading" aria-describedby="error-message">
+  <h2 id="error-heading" class="error-title" data-i18n="error.title"></h2>
+  <p id="error-message" class="muted"></p>
+  <footer class="dialog-foot"><button type="button" data-close class="button primary" data-i18n="error.ok"></button></footer>
+</dialog>
+
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-</body></html>
+</body>
+</html>

@@ -1,38 +1,69 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const noFriends = () => ({ friends: [], incoming: [], outgoing: [], blocked: [] });
-const state = { user: null, conversations: [], friends: noFriends(), selected: null, registration: false, socket: null, reconnect: null, refreshTimer: null, generation: 0, retry: 1000 };
+const state = { user: null, conversations: [], friends: noFriends(), selected: null, view: 'chats', friendsTab: 'all', registration: false, socket: null, reconnect: null, refreshTimer: null, generation: 0, retry: 1000, online: false };
+
+// ---------- Feedback ----------
 let toastTimer;
-function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6000); }
-function showError(message) {
-  $('error-message').textContent = message;
-  if (!$('error-dialog').open) $('error-dialog').showModal();
+function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000); }
+function showError(message) { $('error-message').textContent = message; if (!$('error-dialog').open) $('error-dialog').showModal(); }
+function fail(error) { if (error.status === 401) signedOut(); else showError(error.message); }
+/** Styled replacement for confirm(). Resolves true when the user confirms. */
+function confirmDialog({ title, text, action }) {
+  const dialog = $('confirm-dialog');
+  $('confirm-title').textContent = title; $('confirm-text').textContent = text; $('confirm-ok').textContent = action;
+  return new Promise(resolve => {
+    const finish = value => { dialog.onclose = null; dialog.close(); resolve(value); };
+    $('confirm-ok').onclick = () => finish(true); $('confirm-cancel').onclick = () => finish(false);
+    dialog.onclose = () => resolve(false);
+    dialog.showModal(); $('confirm-cancel').focus();
+  });
 }
+
+// ---------- API ----------
 async function api(path, body) {
   let response;
   try {
     response = await fetch(`/api/${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
   } catch (error) {
-    throw new Error(error.name === 'TimeoutError' ? 'The server took too long to respond. Please try again.' : 'Cannot connect to the server. Check your internet connection and try again.');
+    throw new Error(t(error.name === 'TimeoutError' ? 'error.timeout' : 'error.network'));
   }
   if (!response.ok) {
     let detail = {};
     try { detail = await response.json(); } catch {}
-    const forbidden = detail.reason === 'origin' ? `Request rejected: this page's address (${location.origin}) does not match the server's configured PUBLIC_ORIGIN.` : 'You do not have permission to do that.';
-    if (typeof detail.message === 'string' && detail.message) { const error = new Error(detail.message); error.status = response.status; throw error; }
-    const messages = { 400: path === 'register' ? 'Use a valid username and a password of 12–128 UTF-8 bytes.' : 'Check the conversation name and usernames. All accounts must exist.', 401: path === 'login' ? 'Incorrect username or password. Admin accounts use the same sign-in form.' : 'Your session has expired. Please sign in again.', 403: forbidden, 404: 'Not found or no longer accessible.', 409: 'This username is already taken. Choose another one or sign in.', 429: 'Too many attempts. Wait one minute before trying again.', 503: 'Server is busy. Please try again shortly.' };
-    const error = new Error(messages[response.status] || `The server could not complete your request (HTTP ${response.status}). Please try again later.`); error.status = response.status; throw error;
+    let message;
+    if (typeof detail.message === 'string' && detail.message) message = serverText(detail.message);
+    else {
+      const keys = { 400: path === 'register' ? 'error.badRegister' : 'error.badRequest', 401: path === 'login' ? 'error.badLogin' : 'error.expired', 403: detail.reason === 'origin' ? 'error.origin' : 'error.forbidden', 404: 'error.notFound', 409: 'error.taken', 429: 'error.tooMany', 503: 'error.busy' };
+      message = t(keys[response.status] || 'error.generic', { origin: location.origin, status: response.status });
+    }
+    const error = new Error(message); error.status = response.status; throw error;
   }
   if (response.status === 204) return null;
-  try { return await response.json(); } catch { throw new Error('Unexpected server response. Reload the page; if this continues, check the application deployment.'); }
+  try { return await response.json(); } catch { throw new Error(t('error.response')); }
 }
+
+// ---------- DOM helpers ----------
 function element(tag, className, text) { const el = document.createElement(tag); if (className) el.className = className; if (text !== undefined) el.textContent = text; return el; }
-function avatar(name) { return name.slice(0, 2).toUpperCase(); }
+function icon(name) { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'icon'); const use = document.createElementNS('http://www.w3.org/2000/svg', 'use'); use.setAttribute('href', `#i-${name}`); svg.append(use); return svg; }
+function initials(name) { const parts = name.trim().split(/[\s_]+/).filter(Boolean); return ((parts[0]?.[0] || '?') + (parts[1]?.[0] || parts[0]?.[1] || '')).toUpperCase(); }
+function hue(name) { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0; return [235, 200, 160, 140, 28, 340, 280, 10][h % 8]; }
+/** Fills an .avatar element with initials and a colour derived from the name. */
+function paint(el, name, group = false) { el.textContent = initials(name); el.style.setProperty('--hue', hue(name)); el.classList.toggle('group', group); return el; }
+function avatarFor(name, group = false, className = '') { return paint(element('span', `avatar ${className}`.trim()), name, group); }
+function button(label, className, handler) { const b = element('button', className, label); b.type = 'button'; b.onclick = handler; return b; }
+function roundButton(iconName, label, className, handler) {
+  const b = element('button', `round ${className}`); b.type = 'button'; b.setAttribute('aria-label', label); b.title = label; b.append(icon(iconName));
+  b.onclick = async () => { b.disabled = true; try { await handler(); } finally { b.disabled = false; } };
+  return b;
+}
+
+// ---------- Session ----------
 function disconnect() { clearTimeout(state.reconnect); clearTimeout(state.refreshTimer); state.reconnect = null; state.refreshTimer = null; if (state.socket) { state.socket.onclose = null; state.socket.close(); state.socket = null; } }
 function signedOut() {
-  disconnect(); state.generation++; state.user = null; state.conversations = []; state.friends = noFriends(); state.selected = null;
-  $('auth').hidden = false; $('workspace').hidden = true; $('friends-view').hidden = true; $('friend-badge').hidden = true;
-  $('conversation-list').replaceChildren(); $('friend-sections').replaceChildren(); $('session-list').replaceChildren(); $('member-list').replaceChildren();
+  disconnect(); state.generation++; state.user = null; state.conversations = []; state.friends = noFriends(); state.selected = null; state.view = 'chats';
+  $('auth').hidden = false; $('workspace').hidden = true;
+  for (const id of ['conversation-list', 'friend-sections', 'session-list', 'member-list']) $(id).replaceChildren();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
 }
 async function refreshSession() {
@@ -43,23 +74,42 @@ async function refreshSession() {
 }
 async function showWorkspace(user) {
   state.user = user; $('auth').hidden = true; $('workspace').hidden = false;
-  $('self-name').textContent = user.username; $('self-avatar').textContent = avatar(user.username); $('admin-button').hidden = !user.is_admin;
+  $('self-name').textContent = user.username; paint($('self-avatar'), user.username); $('self-avatar').append(element('span', 'presence'));
+  renderConnection(); render();
   await refreshConversations(); connect();
+}
+function renderConnection() {
+  $('connection').textContent = t(state.online ? 'side.online' : 'side.reconnecting');
+  $('self-avatar').classList.toggle('online', state.online);
+}
+
+// ---------- Conversations ----------
+function title(c) { return c.direct && c.peer ? c.peer : c.title; }
+function subtitle(c) {
+  if (c.direct) return c.status === 'ok' ? t('chat.direct') : t(c.status === 'not_friends' ? 'chat.notFriendsLabel' : 'chat.blockedLabel');
+  return t('chat.members', { n: c.member_count });
+}
+function conversationItem(c) {
+  const item = element('button', `conversation-item${state.selected === c.id ? ' active' : ''}`); item.type = 'button';
+  if (state.selected === c.id) item.setAttribute('aria-current', 'true');
+  const meta = element('span', 'meta'); meta.append(element('strong', '', title(c)), element('small', c.status === 'ok' ? '' : 'flag', subtitle(c)));
+  item.append(avatarFor(title(c), !c.direct), meta);
+  item.onclick = () => openConversation(c.id);
+  return item;
 }
 function renderConversations() {
   const list = $('conversation-list'); list.replaceChildren();
-  $('conversation-count').textContent = state.conversations.length;
   const q = $('conversation-filter').value.trim().toLowerCase();
-  const filtered = state.conversations.filter(c => title(c).toLowerCase().includes(q));
-  for (const c of filtered) {
-    const button = element('button', `conversation-item${state.selected === c.id ? ' active' : ''}`);
-    button.type = 'button'; button.setAttribute('aria-pressed', String(state.selected === c.id));
-    button.append(element('span', 'avatar', avatar(title(c))));
-    const detail = c.direct ? ({ ok: 'Direct message', not_friends: 'Not friends' }[c.status] || 'Blocked') : `${c.member_count} members · Group`;
-    const label = element('div'); label.append(element('strong', '', title(c)), element('small', c.status === 'ok' ? '' : 'danger', detail)); button.append(label);
-    button.onclick = () => selectConversation(c.id); list.append(button);
-  }
-  if (!filtered.length) list.append(element('p', 'list-empty', q ? 'No matching conversations.' : 'Your conversations will appear here.'));
+  const visible = state.conversations.filter(c => title(c).toLowerCase().includes(q));
+  const direct = visible.filter(c => c.direct), groups = visible.filter(c => !c.direct);
+  const heading = (key, action) => { const h = element('div', 'list-heading'); h.append(element('span', '', t(key))); if (action) h.append(action); return h; };
+  const add = element('button'); add.type = 'button'; add.setAttribute('aria-label', t('side.newGroup')); add.title = t('side.newGroup'); add.append(icon('plus')); add.onclick = openNewGroup;
+  list.append(heading('side.direct'));
+  if (direct.length) direct.forEach(c => list.append(conversationItem(c)));
+  else list.append(element('p', 'list-empty', t(q ? 'side.noMatch' : 'side.emptyDirect')));
+  list.append(heading('side.groups', add));
+  if (groups.length) groups.forEach(c => list.append(conversationItem(c)));
+  else list.append(element('p', 'list-empty', t(q ? 'side.noMatch' : 'side.emptyGroups')));
 }
 async function refreshConversations() {
   const generation = state.generation;
@@ -67,87 +117,147 @@ async function refreshConversations() {
     const conversations = await api('conversations');
     if (!state.user || generation !== state.generation) return;
     state.conversations = conversations;
-    // Re-render so block status changes from the other party show up immediately.
-    if (state.selected && !conversations.some(c => c.id === state.selected)) selectConversation(null); else renderSelected();
-    renderConversations();
-    await refreshFriends();
+    if (state.selected && !conversations.some(c => c.id === state.selected)) { state.selected = null; if (state.view === 'chat') state.view = 'chats'; }
+    render();
     if (state.selected && !$('member-panel').hidden) await loadMembers();
-  } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+    await refreshFriends();
+  } catch (error) { fail(error); }
 }
-function title(c) { return c.direct && c.peer ? c.peer : c.title; }
+
+// ---------- Views ----------
 const blockedCopy = {
-  blocked_by_me: ['You blocked this person', 'You can’t chat with someone you have blocked. Unblock them to continue this conversation.', 'Unblock'],
-  blocked_by_them: ['You can’t chat with this person', 'This conversation is unavailable. You can no longer send messages here.', null],
-  not_friends: ['You are no longer friends', 'Send a new friend request to chat again.', 'Send friend request'],
+  blocked_by_me: ['block.meTitle', 'block.meText', 'block.meAction'],
+  blocked_by_them: ['block.themTitle', 'block.themText', null],
+  not_friends: ['block.friendTitle', 'block.friendText', 'block.friendAction'],
 };
-function selectConversation(id) {
-  state.selected = id; if (id) $('friends-view').hidden = true;
-  $('member-panel').hidden = true; $('workspace').classList.remove('sidebar-open'); $('menu-button').setAttribute('aria-expanded', 'false');
-  renderSelected(); renderConversations();
+function selectedConversation() { return state.conversations.find(c => c.id === state.selected); }
+function openConversation(id) { state.selected = id; state.view = 'chat'; closeMembers(); render(); }
+function goHome() { state.selected = null; state.view = 'chats'; closeMembers(); render(); }
+function showFriends(tab) { state.selected = null; state.view = 'friends'; if (tab) state.friendsTab = tab; closeMembers(); render(); refreshFriends(); if (state.friendsTab === 'add') $('friend-username').focus(); }
+function render() {
+  $('workspace').dataset.view = state.view;
+  const friends = state.view === 'friends';
+  $('home-button').classList.toggle('active', !friends); $('friends-button').classList.toggle('active', friends);
+  for (const item of document.querySelectorAll('.tabbar-item')) item.classList.toggle('active', item.dataset.nav === (friends ? 'friends' : 'chats'));
+  renderConversations(); renderSelected(); renderFriends();
 }
+function setHeaderIcon(name) { $('header-icon').querySelector('use').setAttribute('href', `#i-${name}`); }
 function renderSelected() {
-  const c = state.conversations.find(c => c.id === state.selected);
-  const friends = !$('friends-view').hidden;
-  const blocked = c && c.status !== 'ok' ? blockedCopy[c.status] : null;
-  $('empty-state').hidden = !!c || friends; $('conversation-state').hidden = !c || !!blocked; $('chat-alert').hidden = !blocked;
-  if (blocked) {
-    $('chat-alert-title').textContent = blocked[0]; $('chat-alert-text').textContent = blocked[1];
-    $('chat-alert-action').hidden = !blocked[2]; $('chat-alert-action').textContent = blocked[2] || '';
+  const friends = state.view === 'friends';
+  const c = friends ? null : selectedConversation();
+  const copy = c && c.status !== 'ok' ? blockedCopy[c.status] : null;
+  const name = c ? title(c) : '';
+  $('friends-view').hidden = !friends;
+  $('empty-state').hidden = friends || !!c;
+  $('conversation-state').hidden = !c || !!copy;
+  $('chat-alert').hidden = !copy;
+  $('composer').hidden = !c || !!copy;
+  if (copy) {
+    $('chat-alert-title').textContent = t(copy[0], { name }); $('chat-alert-text').textContent = t(copy[1], { name });
+    $('chat-alert-action').hidden = !copy[2]; $('chat-alert-action').textContent = copy[2] ? t(copy[2]) : '';
   }
-  $('composer').hidden = !!blocked || friends;
-  $('conversation-title').textContent = friends ? 'Friends' : c ? title(c) : 'Your private workspace';
-  $('selected-title').textContent = c ? title(c) : '';
-  $('conversation-subtitle').textContent = friends ? 'Requests, friends and blocked people.' : !c ? 'Make room for your people.' : c.direct ? (blocked ? 'Chat unavailable' : 'Direct message · Encryption not provisioned') : `${c.member_count} members · Encryption not provisioned`;
-  $('header-avatar').textContent = c ? avatar(title(c)) : 'P';
-  $('members-button').disabled = !c; $('leave-button').hidden = !c || c.direct;
+  if (c && !copy) {
+    paint($('start-avatar'), name, !c.direct);
+    $('selected-title').textContent = name;
+    $('start-text').textContent = t(c.direct ? 'chat.startTitle' : 'chat.startGroup', { name });
+    $('composer-input').placeholder = t('chat.composerOff');
+  }
+  $('header-avatar').hidden = !c; $('header-icon').hidden = !!c;
+  if (c) paint($('header-avatar'), name, !c.direct); else setHeaderIcon(friends ? 'friends' : 'chat');
+  $('conversation-title').textContent = c ? name : t(friends ? 'friends.title' : 'nav.chats');
+  $('conversation-subtitle').textContent = c ? (copy ? t('chat.unavailable') : subtitle(c)) : '';
+  $('members-button').hidden = !c || c.direct;
+  $('leave-button').hidden = !c || c.direct;
   $('block-button').hidden = !c || !c.direct || c.status === 'blocked_by_me';
-  $('home-button').classList.toggle('selected', !friends); $('friends-button').classList.toggle('selected', friends);
+}
+
+// ---------- Members ----------
+const narrow = window.matchMedia('(max-width: 1099px)');
+function closeMembers() { $('member-panel').hidden = true; $('scrim').hidden = true; }
+async function toggleMembers() {
+  if (!$('member-panel').hidden) { closeMembers(); return; }
+  $('member-panel').hidden = false; $('scrim').hidden = !narrow.matches;
+  await loadMembers();
 }
 async function loadMembers() {
-  const selected = state.selected;
+  const selected = state.selected, generation = state.generation;
   if (!selected) return;
   try {
     const members = await api(`conversations/${selected}/members`);
-    if (state.selected !== selected || !state.user) return;
+    if (state.selected !== selected || generation !== state.generation || !state.user) return;
     const list = $('member-list'); list.replaceChildren();
     for (const member of members) {
-      const row = element('div', 'member-row'); row.append(element('span', 'avatar', avatar(member.username)));
-      const description = element('div'); description.append(element('strong', '', member.username), element('small', '', member.id === state.user.id ? 'You' : 'Member')); row.append(description); list.append(row);
+      const row = element('div', 'member-row'); const meta = element('div', 'meta');
+      meta.append(element('strong', '', member.username), element('small', '', t(member.id === state.user.id ? 'members.you' : 'members.member')));
+      row.append(avatarFor(member.username), meta); list.append(row);
     }
-  } catch (error) { showError(error.message); }
+  } catch (error) { fail(error); }
 }
-async function friendAction(path, body, message) {
-  try { await api(path, body ?? {}); if (message) toast(message); await refreshConversations(); }
-  catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+
+// ---------- Friends ----------
+async function friendAction(path, toastKey, name) {
+  try { await api(path, {}); if (toastKey) toast(t(toastKey, { name })); await refreshConversations(); }
+  catch (error) { fail(error); }
 }
-function personRow(person, sub, actions) {
-  const row = element('div', 'friend-row'); row.append(element('span', 'avatar', avatar(person.username)));
-  const description = element('div'); description.append(element('strong', '', person.username), element('small', '', sub)); row.append(description);
-  const buttons = element('div', 'friend-actions');
-  for (const [label, className, handler] of actions) { const button = element('button', className, label); button.type = 'button'; button.onclick = async () => { button.disabled = true; await handler(); button.disabled = false; }; buttons.append(button); }
-  row.append(buttons); return row;
+async function blockPerson(person) {
+  if (!await confirmDialog({ title: t('confirm.blockTitle', { name: person.username }), text: t('confirm.blockText'), action: t('chat.block') })) return;
+  await friendAction(`friends/${person.id}/block`, 'toast.blocked', person.username);
 }
-function confirmBlock(person) {
-  return confirm(`Block ${person.username}? Neither of you will be able to chat in your direct conversation, and they can't send you friend requests.`);
+async function removeFriend(person) {
+  if (!await confirmDialog({ title: t('confirm.removeTitle', { name: person.username }), text: t('confirm.removeText'), action: t('friends.remove') })) return;
+  await friendAction(`friends/${person.id}/remove`, 'toast.removed', person.username);
+}
+async function sendRequest(username) {
+  try {
+    const result = await api('friends/requests', { username });
+    toast(t(result && result.accepted ? 'toast.autoAccepted' : 'toast.sent', { name: username }));
+    await refreshConversations(); return true;
+  } catch (error) { fail(error); return false; }
+}
+function personRow(person, label, actions) {
+  const row = element('div', 'person'); const meta = element('div', 'meta');
+  meta.append(element('strong', '', person.username), element('small', '', label));
+  const buttons = element('div', 'person-actions'); buttons.append(...actions);
+  row.append(avatarFor(person.username), meta, buttons); return row;
 }
 function renderFriends() {
-  const f = state.friends; const root = $('friend-sections'); root.replaceChildren();
-  $('friend-badge').hidden = !f.incoming.length; $('friend-badge').textContent = f.incoming.length > 9 ? '9+' : String(f.incoming.length);
-  const block = p => [['Block', 'quiet danger', async () => { if (confirmBlock(p)) await friendAction(`friends/${p.id}/block`, {}, `${p.username} blocked.`); }]];
+  const f = state.friends;
+  const count = f.incoming.length;
+  for (const badge of document.querySelectorAll('[data-friend-badge]')) { badge.hidden = !count; badge.textContent = count > 9 ? '9+' : String(count); }
+  for (const tab of document.querySelectorAll('.friends-tabs .tab')) { const active = tab.dataset.tab === state.friendsTab; tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active)); }
+  $('friend-form').hidden = state.friendsTab !== 'add';
+  const root = $('friend-sections'); root.replaceChildren();
   const blockedIds = new Set(f.blocked.map(p => p.id));
-  const sections = [
-    ['REQUESTS', f.incoming, p => personRow(p, 'Wants to be your friend', [['Accept', 'primary small-button', () => friendAction(`friends/${p.id}/accept`, {}, `You and ${p.username} are now friends.`)], ['Decline', 'quiet', () => friendAction(`friends/${p.id}/remove`, {}, 'Request declined.')], ...block(p)])],
-    ['FRIENDS', f.friends.filter(p => !blockedIds.has(p.id)), p => personRow(p, 'Friend', [['Message', 'quiet', async () => { await refreshConversations(); if (p.conversation_id) selectConversation(p.conversation_id); }], ['Remove', 'quiet', async () => { if (confirm(`Remove ${p.username} from your friends? You won't be able to chat until one of you sends a new request.`)) await friendAction(`friends/${p.id}/remove`, {}, 'Friend removed.'); }], ...block(p)])],
-    ['SENT', f.outgoing, p => personRow(p, 'Request pending', [['Cancel', 'quiet', () => friendAction(`friends/${p.id}/remove`, {}, 'Request cancelled.')]])],
-    ['BLOCKED', f.blocked, p => personRow(p, 'Blocked', [['Unblock', 'quiet', () => friendAction(`friends/${p.id}/unblock`, {}, `${p.username} unblocked.`)]])],
-  ];
-  for (const [heading, people, render] of sections) {
-    if (!people.length && heading !== 'FRIENDS') continue;
-    const section = element('section', 'friend-section'); section.append(element('div', 'section-label', `${heading} · ${people.length}`));
-    if (!people.length) section.append(element('p', 'list-empty', 'No friends yet. Send a request above.'));
-    for (const person of people) section.append(render(person));
-    root.append(section);
+  const friends = f.friends.filter(p => !blockedIds.has(p.id));
+  let rows = [], countKey, emptyKey;
+  if (state.friendsTab === 'all' || state.friendsTab === 'add') {
+    if (state.friendsTab === 'add' && !friends.length) return;
+    countKey = 'friends.countAll'; emptyKey = 'friends.emptyAll';
+    rows = friends.map(p => personRow(p, t('friends.friend'), [
+      roundButton('chat', t('friends.message'), '', async () => { if (p.conversation_id) openConversation(p.conversation_id); }),
+      roundButton('close', t('friends.remove'), 'bad', () => removeFriend(p)),
+      roundButton('block', t('chat.block'), 'bad', () => blockPerson(p)),
+    ]));
+  } else if (state.friendsTab === 'pending') {
+    countKey = 'friends.countPending'; emptyKey = 'friends.emptyPending';
+    rows = [
+      ...f.incoming.map(p => personRow(p, t('friends.incoming'), [
+        roundButton('check', t('friends.accept'), 'ok', () => friendAction(`friends/${p.id}/accept`, 'toast.accepted', p.username)),
+        roundButton('close', t('friends.decline'), 'bad', () => friendAction(`friends/${p.id}/remove`, 'toast.declined')),
+        roundButton('block', t('chat.block'), 'bad', () => blockPerson(p)),
+      ])),
+      ...f.outgoing.map(p => personRow(p, t('friends.outgoing'), [
+        roundButton('close', t('friends.cancel'), 'bad', () => friendAction(`friends/${p.id}/remove`, 'toast.cancelled')),
+      ])),
+    ];
+  } else {
+    countKey = 'friends.countBlocked'; emptyKey = 'friends.emptyBlocked';
+    rows = f.blocked.map(p => personRow(p, t('friends.isBlocked'), [
+      button(t('friends.unblock'), 'button secondary', () => friendAction(`friends/${p.id}/unblock`, 'toast.unblocked', p.username)),
+    ]));
   }
+  if (!rows.length) { root.append(element('p', 'friends-empty', t(emptyKey))); return; }
+  root.append(element('div', 'friends-count', t(countKey, { n: rows.length })), ...rows);
 }
 async function refreshFriends() {
   const generation = state.generation;
@@ -155,18 +265,29 @@ async function refreshFriends() {
     const friends = await api('friends');
     if (!state.user || generation !== state.generation) return;
     state.friends = friends; renderFriends();
-  } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+  } catch (error) { fail(error); }
 }
-function showFriends() {
-  state.selected = null; $('friends-view').hidden = false; $('member-panel').hidden = true;
-  $('workspace').classList.remove('sidebar-open'); renderSelected(); renderConversations(); refreshFriends();
+
+// ---------- Groups ----------
+function openNewGroup() {
+  const list = $('group-friends'); list.replaceChildren();
+  const blockedIds = new Set(state.friends.blocked.map(p => p.id));
+  const friends = state.friends.friends.filter(p => !blockedIds.has(p.id));
+  if (!friends.length) list.append(element('p', 'pick-empty', t('group.noFriends')));
+  for (const friend of friends) {
+    const row = element('label', 'pick'); const box = element('input'); box.type = 'checkbox'; box.name = 'member'; box.value = friend.username;
+    row.append(avatarFor(friend.username, false, 'small'), element('span', 'name', friend.username), box); list.append(row);
+  }
+  $('conversation-form').reset(); $('new-dialog').showModal();
 }
-function peerOf(c) { return { id: c.peer_id, username: c.peer }; }
+
+// ---------- Realtime ----------
+function setOnline(value) { state.online = value; renderConnection(); }
 function connect() {
   if (!state.user || state.socket || state.reconnect) return;
   const generation = state.generation;
   const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/events`); state.socket = socket;
-  socket.onopen = () => { state.retry = 1000; $('connection').textContent = 'Connected'; $('connection').classList.add('online'); refreshConversations(); };
+  socket.onopen = () => { state.retry = 1000; setOnline(true); refreshConversations(); };
   socket.onmessage = event => {
     if (event.data !== 'refresh' || state.refreshTimer) return;
     state.refreshTimer = setTimeout(() => { state.refreshTimer = null; refreshConversations(); }, 200);
@@ -174,130 +295,151 @@ function connect() {
   socket.onerror = () => socket.close();
   socket.onclose = () => {
     if (state.socket !== socket) return;
-    state.socket = null; $('connection').textContent = 'Reconnecting'; $('connection').classList.remove('online');
+    state.socket = null; setOnline(false);
     if (!state.user || generation !== state.generation) return;
     state.reconnect = setTimeout(async () => { state.reconnect = null; await refreshSession(); }, state.retry + Math.random() * 500);
     state.retry = Math.min(state.retry * 2, 30000);
   };
 }
-function openDialog(id) { $(id).showModal(); }
-document.querySelectorAll('[data-close]').forEach(button => { button.onclick = () => button.closest('dialog').close(); });
-function authMode(value) {
-  state.registration = value; $('confirm-field').hidden = !value;
-  $('auth-form').elements.confirmation.required = value;
-  $('auth-form').elements.password.autocomplete = value ? 'new-password' : 'current-password';
-  $('submit').textContent = value ? 'Sign up' : 'Sign in'; $('auth-heading').textContent = value ? 'Create your account' : 'Sign in';
-  $('auth-description').textContent = value ? 'Choose a username and a strong password. No invitation needed.' : 'Enter your username and password to continue.';
-  $('admin-help').hidden = value;
-  $('login-tab').classList.toggle('active', !value); $('register-tab').classList.toggle('active', value);
-  $('login-tab').setAttribute('aria-pressed', String(!value)); $('register-tab').setAttribute('aria-pressed', String(value));
-  $('auth-status').textContent = ''; $('auth-form').elements.confirmation.value = '';
-  $('password').type = 'password'; $('show-password').textContent = 'Show'; $('show-password').setAttribute('aria-pressed', 'false');
+
+// ---------- Auth ----------
+function authMode(registration) {
+  state.registration = registration;
+  const form = $('auth-form');
+  $('confirm-field').hidden = !registration; form.elements.confirmation.required = registration;
+  form.elements.password.autocomplete = registration ? 'new-password' : 'current-password';
+  $('auth-heading').textContent = t(registration ? 'auth.titleRegister' : 'auth.title');
+  $('auth-description').textContent = t(registration ? 'auth.subtitleRegister' : 'auth.subtitle');
+  $('submit').textContent = t(registration ? 'auth.signUp' : 'auth.signIn');
+  $('admin-help').hidden = registration;
+  for (const [id, active] of [['login-tab', !registration], ['register-tab', registration]]) { $(id).classList.toggle('active', active); $(id).setAttribute('aria-selected', String(active)); }
+  $('auth-status').textContent = ''; form.elements.confirmation.value = '';
+  $('password').type = 'password'; $('show-password').textContent = t('auth.show'); $('show-password').setAttribute('aria-pressed', 'false');
 }
 $('show-password').onclick = () => {
   const visible = $('password').type === 'password'; $('password').type = visible ? 'text' : 'password';
-  $('show-password').textContent = visible ? 'Hide' : 'Show'; $('show-password').setAttribute('aria-pressed', String(visible));
+  $('show-password').textContent = t(visible ? 'auth.hide' : 'auth.show'); $('show-password').setAttribute('aria-pressed', String(visible));
 };
 $('login-tab').onclick = () => authMode(false); $('register-tab').onclick = () => authMode(true);
 $('auth-form').onsubmit = async event => {
-  event.preventDefault(); const button = $('submit'); if (button.disabled) return;
+  event.preventDefault(); const submit = $('submit'); if (submit.disabled) return;
   const fields = event.target.elements;
-  const username = fields.username.value.trim(); const password = fields.password.value;
-  const passwordBytes = new TextEncoder().encode(password).length;
+  const username = fields.username.value.trim().toLowerCase(); const password = fields.password.value;
+  const bytes = new TextEncoder().encode(password).length;
   let validation = '';
-  if (!/^[a-z0-9_]{3,32}$/.test(username)) validation = 'Username must contain 3–32 lowercase letters, numbers or underscores.';
-  else if (passwordBytes < 12 || passwordBytes > 128) validation = 'Password must contain 12–128 UTF-8 bytes. Use a strong, unique password.';
-  else if (state.registration && password !== fields.confirmation.value) validation = 'Passwords do not match.';
-  if (validation) { $('auth-status').textContent = validation; showError(validation); return; }
-  button.disabled = true; button.textContent = state.registration ? 'Creating account…' : 'Signing in…';
-  $('auth-form').setAttribute('aria-busy', 'true'); $('auth-status').textContent = '';
+  if (!/^[a-z0-9_]{3,32}$/.test(username)) validation = t('error.username');
+  else if (bytes < 12 || bytes > 128) validation = t('error.password');
+  else if (state.registration && password !== fields.confirmation.value) validation = t('error.mismatch');
+  if (validation) { $('auth-status').textContent = validation; return; }
+  submit.disabled = true; submit.textContent = t(state.registration ? 'auth.creating' : 'auth.signingIn');
+  event.target.setAttribute('aria-busy', 'true'); $('auth-status').textContent = '';
   try {
     await api(state.registration ? 'register' : 'login', { username, password });
     event.target.reset();
     // The server set an HttpOnly cookie; confirm the browser actually sends it back.
     let user;
     try { user = await api('me'); }
-    catch (error) { throw new Error(error.status === 401 ? 'Signed in, but the browser did not keep the session cookie. Allow cookies for this site and open it via its HTTPS address.' : error.message); }
-    state.generation++; showWorkspace(user);
+    catch (error) { throw new Error(error.status === 401 ? t('error.cookie') : error.message); }
+    state.generation++; await showWorkspace(user);
   }
   catch (error) { $('auth-status').textContent = error.message; showError(error.message); }
-  finally { fields.password.value = ''; fields.confirmation.value = ''; button.disabled = false; button.textContent = state.registration ? 'Sign up' : 'Sign in'; $('auth-form').setAttribute('aria-busy', 'false'); }
+  finally { fields.password.value = ''; fields.confirmation.value = ''; submit.disabled = false; submit.textContent = t(state.registration ? 'auth.signUp' : 'auth.signIn'); event.target.setAttribute('aria-busy', 'false'); }
 };
-$('new-conversation').onclick = $('empty-create').onclick = () => { $('new-status').textContent = ''; openDialog('new-dialog'); };
-$('conversation-form').onsubmit = async event => {
-  event.preventDefault(); const button = event.target.querySelector('[type=submit]'); if (button.disabled) return; button.disabled = true; $('new-status').textContent = '';
-  const usernames = [...new Set(event.target.elements.usernames.value.split(',').map(s => s.trim()).filter(Boolean))];
-  try {
-    const conversation = await api('conversations', { title: event.target.elements.title.value.trim(), usernames });
-    $('new-dialog').close(); event.target.reset(); await refreshConversations(); selectConversation(conversation.id); toast('Group created. Encryption setup is still pending.');
-  } catch (error) { $('new-status').textContent = error.message; if (error.status === 401) signedOut(); showError(error.message); }
-  finally { button.disabled = false; }
-};
-$('conversation-filter').oninput = renderConversations;
-$('members-button').onclick = async () => { $('member-panel').hidden = !$('member-panel').hidden; if (!$('member-panel').hidden) await loadMembers(); };
-$('close-members').onclick = () => { $('member-panel').hidden = true; };
-$('leave-button').onclick = async () => {
-  if (!state.selected || !confirm('Leave this conversation? There is no rejoin flow in this build.')) return;
-  try { await api(`conversations/${state.selected}/leave`, {}); selectConversation(null); await refreshConversations(); toast('You left the conversation.'); }
-  catch (error) { showError(error.message); }
-};
-$('encryption-details').onclick = () => openDialog('crypto-dialog');
+
+// ---------- Settings ----------
 async function loadSessions() {
-  const sessions = await api('sessions'); const list = $('session-list'); list.replaceChildren();
+  const generation = state.generation;
+  const sessions = await api('sessions');
+  if (generation !== state.generation) return;
+  const list = $('session-list'); list.replaceChildren();
   for (const session of sessions) {
-    const row = element('div', 'session-row'); const description = element('div');
-    description.append(element('strong', '', `Session ${session.id.slice(0, 8)}`), element('small', '', `Created ${new Date(session.created_at).toLocaleString()}`), element('small', '', `Expires ${new Date(session.expires_at).toLocaleString()}`));
-    const button = element('button', 'quiet danger', 'Revoke'); button.onclick = async () => {
-      if (!confirm('Revoke this session? It may be your current session.')) return;
-      button.disabled = true;
-      try { await api(`sessions/${session.id}/revoke`, {}); await api('me'); await loadSessions(); toast('Session revoked.'); }
-      catch (error) { if (error.status === 401) signedOut(); else { button.disabled = false; showError(error.message); } }
-    };
-    row.append(description, button); list.append(row);
+    const row = element('div', 'session-row'); const meta = element('div');
+    meta.append(element('strong', '', t('settings.session', { id: session.id.slice(0, 8) })), element('small', '', t('settings.created', { date: new Date(session.created_at).toLocaleString(lang) })), element('small', '', t('settings.expires', { date: new Date(session.expires_at).toLocaleString(lang) })));
+    const revoke = button(t('settings.revoke'), 'button danger-ghost', async () => {
+      if (!await confirmDialog({ title: t('confirm.revokeTitle'), text: t('confirm.revokeText'), action: t('settings.revoke') })) return;
+      revoke.disabled = true;
+      try { await api(`sessions/${session.id}/revoke`, {}); await api('me'); await loadSessions(); toast(t('toast.revoked')); }
+      catch (error) { revoke.disabled = false; fail(error); }
+    });
+    row.append(meta, revoke); list.append(row);
   }
 }
-async function settings() { openDialog('settings-dialog'); try { await loadSessions(); } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); } }
-$('security-button').onclick = $('settings-button').onclick = settings;
-$('home-button').onclick = () => { $('friends-view').hidden = true; selectConversation(null); };
-$('friends-button').onclick = showFriends;
-$('friend-form').onsubmit = async event => {
-  event.preventDefault(); const button = event.target.querySelector('[type=submit]'); if (button.disabled) return;
-  const username = $('friend-username').value.trim().toLowerCase();
-  if (!/^[a-z0-9_]{3,32}$/.test(username)) { showError('Usernames contain 3–32 lowercase letters, numbers or underscores.'); return; }
-  button.disabled = true;
-  try {
-    const result = await api('friends/requests', { username });
-    $('friend-username').value = '';
-    toast(result && result.accepted ? `${username} had already asked you. You are now friends.` : `Friend request sent to ${username}.`);
-    await refreshConversations();
-  } catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
-  finally { button.disabled = false; }
-};
-$('block-button').onclick = async () => {
-  const c = state.conversations.find(c => c.id === state.selected);
-  if (!c || !c.direct || !confirmBlock(peerOf(c))) return;
-  await friendAction(`friends/${c.peer_id}/block`, {}, `${c.peer} blocked.`);
-};
-$('chat-alert-action').onclick = async () => {
-  const c = state.conversations.find(c => c.id === state.selected); if (!c) return;
-  if (c.status === 'blocked_by_me') await friendAction(`friends/${c.peer_id}/unblock`, {}, `${c.peer} unblocked.`);
-  else if (c.status === 'not_friends') {
-    try { const r = await api('friends/requests', { username: c.peer }); toast(r && r.accepted ? `You and ${c.peer} are friends again.` : `Friend request sent to ${c.peer}.`); await refreshConversations(); }
-    catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
-  }
-};
-$('admin-button').onclick = () => openDialog('admin-dialog');
+async function openSettings() {
+  const user = state.user; if (!user) return;
+  paint($('settings-avatar'), user.username); $('settings-name').textContent = user.username;
+  $('settings-role').textContent = user.is_admin ? t('settings.admin') : '';
+  $('admin-note').hidden = !user.is_admin;
+  syncChoices(); $('settings-dialog').showModal();
+  try { await loadSessions(); } catch (error) { fail(error); }
+}
 async function signout(all) {
-  if (all && !confirm('Sign out every session, including this one?')) return;
-  try { await api(all ? 'sessions/revoke-all' : 'logout', {}); signedOut(); toast('Signed out.'); }
-  catch (error) { if (error.status === 401) signedOut(); else showError(error.message); }
+  if (all && !await confirmDialog({ title: t('confirm.allTitle'), text: t('confirm.allText'), action: t('settings.signOutAll') })) return;
+  try { await api(all ? 'sessions/revoke-all' : 'logout', {}); signedOut(); toast(t('toast.signedOut')); }
+  catch (error) { fail(error); }
 }
-$('logout').onclick = () => signout(false); $('revoke-all').onclick = () => signout(true);
-$('menu-button').onclick = () => { const opened = $('workspace').classList.toggle('sidebar-open'); $('menu-button').setAttribute('aria-expanded', String(opened)); };
 let theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 try { const saved = localStorage.getItem('private-chat-theme'); if (saved === 'light' || saved === 'dark') theme = saved; } catch {}
-document.documentElement.dataset.theme = theme;
-$('theme-button').onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = theme; try { localStorage.setItem('private-chat-theme', theme); } catch {} };
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { $('workspace').classList.remove('sidebar-open'); $('menu-button').setAttribute('aria-expanded', 'false'); $('member-panel').hidden = true; } });
+function applyTheme() { document.documentElement.dataset.theme = theme; document.querySelector('meta[name=theme-color]').content = theme === 'dark' ? '#1e1f22' : '#ebedef'; }
+function syncChoices() {
+  for (const b of document.querySelectorAll('[data-theme-choice]')) b.classList.toggle('active', b.dataset.themeChoice === theme);
+  for (const b of document.querySelectorAll('[data-lang]')) b.classList.toggle('active', b.dataset.lang === lang);
+}
+
+// ---------- Wiring ----------
+document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
+$('home-button').onclick = goHome;
+$('friends-button').onclick = () => showFriends();
+$('settings-button').onclick = $('user-settings').onclick = openSettings;
+for (const item of document.querySelectorAll('.tabbar-item')) {
+  item.onclick = () => { if (item.dataset.nav === 'settings') openSettings(); else if (item.dataset.nav === 'friends') showFriends(); else goHome(); };
+}
+for (const tab of document.querySelectorAll('.friends-tabs .tab')) tab.onclick = () => showFriends(tab.dataset.tab);
+$('empty-add-friend').onclick = () => showFriends('add');
+$('back-button').onclick = goHome;
+$('new-conversation').onclick = openNewGroup;
+$('conversation-filter').oninput = renderConversations;
+$('members-button').onclick = toggleMembers;
+$('close-members').onclick = closeMembers; $('scrim').onclick = closeMembers;
+$('friend-form').onsubmit = async event => {
+  event.preventDefault(); const submit = event.target.querySelector('[type=submit]'); if (submit.disabled) return;
+  const username = $('friend-username').value.trim().toLowerCase();
+  if (!/^[a-z0-9_]{3,32}$/.test(username)) { showError(t('error.username')); return; }
+  submit.disabled = true;
+  try { if (await sendRequest(username)) $('friend-username').value = ''; } finally { submit.disabled = false; }
+};
+$('conversation-form').onsubmit = async event => {
+  event.preventDefault(); const submit = event.target.querySelector('[type=submit]'); if (submit.disabled) return;
+  const name = event.target.elements.title.value.trim();
+  const usernames = [...event.target.querySelectorAll('input[name=member]:checked')].map(box => box.value);
+  if (!name) { showError(t('error.groupName')); return; }
+  if (!usernames.length) { showError(t('error.pickFriend')); return; }
+  submit.disabled = true;
+  try {
+    const conversation = await api('conversations', { title: name, usernames });
+    $('new-dialog').close(); await refreshConversations(); openConversation(conversation.id); toast(t('toast.groupCreated'));
+  } catch (error) { fail(error); }
+  finally { submit.disabled = false; }
+};
+$('block-button').onclick = async () => { const c = selectedConversation(); if (c && c.direct) await blockPerson({ id: c.peer_id, username: c.peer }); };
+$('leave-button').onclick = async () => {
+  const c = selectedConversation(); if (!c) return;
+  if (!await confirmDialog({ title: t('confirm.leaveTitle', { name: c.title }), text: t('confirm.leaveText'), action: t('chat.leave') })) return;
+  try { await api(`conversations/${c.id}/leave`, {}); goHome(); await refreshConversations(); toast(t('toast.left')); }
+  catch (error) { fail(error); }
+};
+$('chat-alert-action').onclick = async () => {
+  const c = selectedConversation(); if (!c) return;
+  if (c.status === 'blocked_by_me') await friendAction(`friends/${c.peer_id}/unblock`, 'toast.unblocked', c.peer);
+  else if (c.status === 'not_friends') await sendRequest(c.peer);
+};
+$('logout').onclick = () => signout(false); $('revoke-all').onclick = () => signout(true);
+for (const b of document.querySelectorAll('[data-theme-choice]')) b.onclick = () => { theme = b.dataset.themeChoice; applyTheme(); syncChoices(); try { localStorage.setItem('private-chat-theme', theme); } catch {} };
+for (const b of document.querySelectorAll('[data-lang]')) b.onclick = () => {
+  setLang(b.dataset.lang); syncChoices(); authMode(state.registration); renderConnection();
+  if (state.user) { render(); if ($('settings-dialog').open) openSettings(); }
+};
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('member-panel').hidden) closeMembers(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.user) refreshSession(); });
+
+applyTheme(); applyStrings(); syncChoices(); authMode(false);
 refreshSession();
