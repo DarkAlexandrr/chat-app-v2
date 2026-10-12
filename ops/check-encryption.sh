@@ -8,7 +8,7 @@ umask 077
 TEST_TLS_DIR=$(mktemp -d /tmp/private-chat-test-tls.XXXXXX)
 export TEST_TLS_DIR
 # Derive a unique project from our newly created directory; never remove prior test workloads.
-TEST_PROJECT="private-chat-check-$(basename "$TEST_TLS_DIR" | tr '[:upper:]' '[:lower:]')"
+TEST_PROJECT="private-chat-check-$(basename "$TEST_TLS_DIR" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-')"
 
 compose() {
     sudo env TEST_TLS_DIR="$TEST_TLS_DIR" docker compose -p "$TEST_PROJECT" -f "$ROOT/compose.test.yaml" "$@"
