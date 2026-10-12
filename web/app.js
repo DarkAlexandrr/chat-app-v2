@@ -7,7 +7,10 @@ const state = { user: null, conversations: [], friends: noFriends(), selected: n
 let toastTimer;
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000); }
 function showError(message) { $('error-message').textContent = message; if (!$('error-dialog').open) $('error-dialog').showModal(); }
-function fail(error) { if (error.status === 401) signedOut(); else showError(error.message); }
+function fail(error) {
+  if (error.generation !== undefined && error.generation !== state.generation) return;
+  if (error.status === 401) signedOut(); else showError(error.message);
+}
 /** Styled replacement for confirm(). Resolves true when the user confirms. */
 function confirmDialog({ title, text, action }) {
   const dialog = $('confirm-dialog');
@@ -22,6 +25,7 @@ function confirmDialog({ title, text, action }) {
 
 // ---------- API ----------
 async function api(path, body) {
+  const generation = state.generation;
   let response;
   try {
     response = await fetch(`/api/${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
@@ -37,7 +41,9 @@ async function api(path, body) {
       const keys = { 400: path === 'register' ? 'error.badRegister' : 'error.badRequest', 401: path === 'login' ? 'error.badLogin' : 'error.expired', 403: detail.reason === 'origin' ? 'error.origin' : 'error.forbidden', 404: 'error.notFound', 409: 'error.taken', 429: 'error.tooMany', 503: 'error.busy' };
       message = t(keys[response.status] || 'error.generic', { origin: location.origin, status: response.status });
     }
-    const error = new Error(message); error.status = response.status; throw error;
+    const error = new Error(message); error.status = response.status; error.generation = generation;
+    if (response.status === 401 && path !== 'login' && path !== 'register' && generation === state.generation && state.user) signedOut();
+    throw error;
   }
   if (response.status === 204) return null;
   try { return await response.json(); } catch { throw new Error(t('error.response')); }
@@ -61,22 +67,29 @@ function roundButton(iconName, label, className, handler) {
 // ---------- Session ----------
 function disconnect() { clearTimeout(state.reconnect); clearTimeout(state.refreshTimer); state.reconnect = null; state.refreshTimer = null; if (state.socket) { state.socket.onclose = null; state.socket.close(); state.socket = null; } }
 function signedOut() {
-  disconnect(); state.generation++; state.user = null; state.conversations = []; state.friends = noFriends(); state.selected = null; state.view = 'chats';
+  disconnect(); teardownMessaging(); state.generation++; state.user = null; state.conversations = []; state.friends = noFriends(); state.selected = null; state.view = 'chats';
   $('auth').hidden = false; $('workspace').hidden = true;
   for (const id of ['conversation-list', 'friend-sections', 'session-list', 'member-list']) $(id).replaceChildren();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
 }
 async function refreshSession() {
+  const generation = state.generation;
   let user;
   try { user = await api('me'); }
-  catch (error) { if (error.status === 401) signedOut(); else showError(error.message); return; }
+  catch (error) { if (generation === state.generation) fail(error); return; }
+  if (generation !== state.generation) return;
   await showWorkspace(user);
 }
 async function showWorkspace(user) {
+  if (state.user && state.user.id !== user.id) { disconnect(); teardownMessaging(); state.generation++; state.selected = null; state.conversations = []; state.friends = noFriends(); }
+  const generation = state.generation;
   state.user = user; $('auth').hidden = true; $('workspace').hidden = false;
   $('self-name').textContent = user.username; paint($('self-avatar'), user.username); $('self-avatar').append(element('span', 'presence'));
   renderConnection(); render();
-  await refreshConversations(); connect();
+  await refreshConversations();
+  if (generation !== state.generation || !state.user) return;
+  await loadMessaging();
+  if (generation === state.generation && state.user) connect();
 }
 function renderConnection() {
   $('connection').textContent = t(state.online ? 'side.online' : 'side.reconnecting');
@@ -116,9 +129,12 @@ async function refreshConversations() {
   try {
     const conversations = await api('conversations');
     if (!state.user || generation !== state.generation) return;
+    const previousStatus = selectedConversation()?.status;
     state.conversations = conversations;
+    if (state.selected && (!selectedConversation() || selectedConversation().status !== previousStatus)) clearConversationMessages();
     if (state.selected && !conversations.some(c => c.id === state.selected)) { state.selected = null; if (state.view === 'chat') state.view = 'chats'; }
     render();
+    syncSelected();
     if (state.selected && !$('member-panel').hidden) await loadMembers();
     await refreshFriends();
   } catch (error) { fail(error); }
@@ -131,9 +147,9 @@ const blockedCopy = {
   not_friends: ['block.friendTitle', 'block.friendText', 'block.friendAction'],
 };
 function selectedConversation() { return state.conversations.find(c => c.id === state.selected); }
-function openConversation(id) { state.selected = id; state.view = 'chat'; closeMembers(); render(); }
-function goHome() { state.selected = null; state.view = 'chats'; closeMembers(); render(); }
-function showFriends(tab) { state.selected = null; state.view = 'friends'; if (tab) state.friendsTab = tab; closeMembers(); render(); refreshFriends(); if (state.friendsTab === 'add') $('friend-username').focus(); }
+function openConversation(id) { clearConversationMessages(); state.selected = id; state.view = 'chat'; closeMembers(); render(); syncSelected(); }
+function goHome() { clearConversationMessages(); state.selected = null; state.view = 'chats'; closeMembers(); render(); }
+function showFriends(tab) { clearConversationMessages(); state.selected = null; state.view = 'friends'; if (tab) state.friendsTab = tab; closeMembers(); render(); refreshFriends(); if (state.friendsTab === 'add') $('friend-username').focus(); }
 function render() {
   $('workspace').dataset.view = state.view;
   const friends = state.view === 'friends';
@@ -169,7 +185,199 @@ function renderSelected() {
   $('members-button').hidden = !c || c.direct;
   $('leave-button').hidden = !c || c.direct;
   $('block-button').hidden = !c || !c.direct || c.status === 'blocked_by_me';
+  renderMessaging();
 }
+
+// ---------- Encrypted messaging ----------
+const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false };
+function clearConversationMessages() {
+  messaging.selection++; messaging.result = null; messaging.error = ''; messaging.busy = false; messaging.catchup = false;
+  $('message-list').replaceChildren(); $('fingerprint-list').replaceChildren(); $('composer-input').value = '';
+  if ($('fingerprints-dialog').open) $('fingerprints-dialog').close();
+}
+function lockMessaging() {
+  messaging.epoch++; messaging.unlocking = false; $('vault-submit').disabled = false;
+  messaging.client?.lock(); clearConversationMessages();
+  $('vault-form').reset(); $('vault-error').textContent = '';
+  if ($('vault-dialog').open) $('vault-dialog').close();
+  renderMessaging();
+}
+function teardownMessaging() {
+  lockMessaging(); messaging.client = null; messaging.enabled = false; messaging.loading = null;
+  $('messaging-settings').hidden = true; $('messaging-view').hidden = true;
+  $('messaging-status').textContent = ''; $('messaging-error').textContent = '';
+}
+async function loadMessaging() {
+  if (messaging.loading) return messaging.loading;
+  const generation = state.generation, epoch = messaging.epoch;
+  const live = () => generation === state.generation && epoch === messaging.epoch && !!state.user;
+  const loading = (async () => {
+    try {
+      const capabilities = await api('capabilities');
+      if (!live()) return;
+      if (capabilities?.messaging !== true) {
+        if (messaging.enabled) teardownMessaging();
+        renderSelected(); return;
+      }
+      if (!messaging.client) {
+        const { Messaging } = await import('/messaging.js');
+        if (!live()) return;
+        messaging.client = new Messaging(api);
+      }
+      messaging.enabled = true; renderSelected(); syncSelected();
+    } catch (error) {
+      if (!live()) return;
+      teardownMessaging(); renderSelected();
+      if (error.status === 401) fail(error); else showError(t('msg.loadError'));
+    }
+  })();
+  messaging.loading = loading;
+  try { await loading; } finally { if (messaging.loading === loading) messaging.loading = null; }
+}
+function canSend() {
+  return state.view === 'chat' && messaging.enabled && messaging.client?.unlocked && selectedConversation()?.status === 'ok' &&
+    messaging.result?.status === 'ready' && !messaging.busy;
+}
+function renderMessaging() {
+  const c = selectedConversation(), unlocked = messaging.enabled && !!messaging.client?.unlocked;
+  const visible = messaging.enabled && !!c && c.status === 'ok' && state.view === 'chat';
+  $('messaging-view').hidden = !visible;
+  $('unsupported-notice').hidden = messaging.enabled;
+  if (visible) $('conversation-state').hidden = true;
+  $('messaging-settings').hidden = !messaging.enabled;
+  $('vault-state').textContent = t(unlocked ? 'msg.unlocked' : 'msg.locked');
+  $('vault-toggle').textContent = t(unlocked ? 'msg.lock' : 'msg.unlock');
+  const status = unlocked ? (messaging.result?.status || 'syncing') : 'locked';
+  $('messaging-status').textContent = t(`msg.${status}`);
+  $('messaging-error').textContent = messaging.error;
+  $('messaging-unlock').hidden = unlocked; $('messaging-unlock').disabled = messaging.unlocking;
+  $('fingerprints-button').hidden = !unlocked || !messaging.result;
+  const action = $('messaging-action');
+  action.hidden = !unlocked || (!messaging.error && !['initializing', 'membership', 'retry', 'waiting'].includes(status));
+  action.textContent = t(status === 'initializing' ? 'msg.initialize' : status === 'membership' ? 'msg.reconcile' : 'msg.retryAction');
+  action.disabled = messaging.busy;
+  const ready = visible && canSend();
+  $('composer-input').disabled = !ready;
+  $('send-message').disabled = !ready || !$('composer-input').value.trim();
+  $('composer-input').placeholder = t(ready ? 'chat.composer' : 'chat.composerOff', { name: c ? title(c) : '' });
+  const list = $('message-list'); list.replaceChildren();
+  if (!visible || !unlocked) return;
+  for (const message of messaging.result?.messages || []) {
+    const row = element('li', `message${message.account_id === state.user.id ? ' own' : ''}`);
+    const person = state.friends.friends.find(p => p.id === message.account_id);
+    const name = message.account_id === state.user.id ? state.user.username : person?.username || (c.peer_id === message.account_id ? c.peer : message.account_id);
+    const meta = element('div', 'message-meta');
+    meta.append(element('strong', '', name), element('span', '', t(message.status === 'pending' ? 'msg.pending' : 'msg.sent')));
+    if (message.created_at) meta.append(element('time', '', new Date(message.created_at).toLocaleString(lang)));
+    row.append(meta, element('p', 'message-text', message.text)); list.append(row);
+  }
+}
+async function runMessaging(method, text) {
+  const c = selectedConversation(), client = messaging.client;
+  if (!c || c.status !== 'ok' || !messaging.enabled || !client?.unlocked || messaging.busy) return;
+  const generation = state.generation, selection = messaging.selection, epoch = messaging.epoch;
+  const live = () => generation === state.generation && selection === messaging.selection && epoch === messaging.epoch && state.selected === c.id && client === messaging.client && client.unlocked;
+  messaging.busy = true; messaging.error = '';
+  if (method === 'send') messaging.result = { ...messaging.result, messages: [...(messaging.result?.messages || []), { id: 'ui-pending', text, account_id: state.user.id, created_at: null, status: 'pending' }] };
+  renderMessaging();
+  try {
+    const result = await client[method](c.id, text);
+    if (!live()) return;
+    messaging.result = result;
+    if (method === 'send') $('composer-input').value = '';
+  } catch (error) {
+    if (!live()) return;
+    if (error.status === 401) { fail(error); return; }
+    messaging.error = method === 'send' ? t('msg.sendError') : t('msg.syncError');
+    // The optimistic row is not durable evidence of acceptance. Only a later
+    // successful sync may report the vault's actual pending/sent outcome.
+    messaging.result = { status: 'retry', messages: (messaging.result?.messages || []).filter(message => message.id !== 'ui-pending') };
+  } finally {
+    if (live()) {
+      messaging.busy = false; renderMessaging();
+      if (messaging.catchup) { messaging.catchup = false; syncSelected(); }
+    }
+  }
+}
+function syncSelected() {
+  if (messaging.busy) { messaging.catchup = true; return; }
+  return runMessaging('sync');
+}
+async function openVault() {
+  if (!messaging.enabled || !messaging.client || messaging.unlocking || !state.user) return;
+  const client = messaging.client, generation = state.generation, epoch = messaging.epoch;
+  messaging.unlocking = true; renderMessaging();
+  try {
+    const available = await client.available(state.user.id);
+    if (generation !== state.generation || epoch !== messaging.epoch || client !== messaging.client) return;
+    if (!available.local && available.device) { showError(t('msg.missing_keys')); return; }
+    messaging.create = !available.local;
+    $('vault-form').reset(); $('vault-error').textContent = '';
+    $('vault-confirm-field').hidden = !messaging.create; $('vault-confirm').required = messaging.create;
+    $('vault-heading').textContent = $('vault-submit').textContent = t(messaging.create ? 'msg.setup' : 'msg.unlock');
+    if (!$('vault-dialog').open) $('vault-dialog').showModal(); $('vault-passphrase').focus();
+  } catch (error) { if (generation === state.generation && epoch === messaging.epoch) fail(error); }
+  finally {
+    if (generation === state.generation && epoch === messaging.epoch && client === messaging.client) { messaging.unlocking = false; renderMessaging(); }
+  }
+}
+$('vault-form').onsubmit = async event => {
+  event.preventDefault();
+  if (messaging.unlocking || !state.user || !messaging.enabled || !messaging.client) return;
+  const passphrase = $('vault-passphrase').value;
+  if ([...passphrase].length < 12) { $('vault-error').textContent = t('msg.short'); return; }
+  if (messaging.create && passphrase !== $('vault-confirm').value) { $('vault-error').textContent = t('error.mismatch'); return; }
+  const client = messaging.client, generation = state.generation, epoch = messaging.epoch;
+  messaging.unlocking = true; $('vault-submit').disabled = true;
+  $('vault-passphrase').value = ''; $('vault-confirm').value = '';
+  try {
+    await client.unlock(state.user.id, passphrase, messaging.create);
+    if (generation !== state.generation || epoch !== messaging.epoch || client !== messaging.client) return;
+    messaging.unlocking = false; $('vault-dialog').close(); renderMessaging(); await syncSelected();
+  } catch (error) {
+    if (generation !== state.generation || epoch !== messaging.epoch || client !== messaging.client) return;
+    client.lock();
+    if (error.status === 401) fail(error); else $('vault-error').textContent = t('msg.unlockError');
+  } finally {
+    if (generation === state.generation && epoch === messaging.epoch && client === messaging.client) {
+      messaging.unlocking = false; $('vault-submit').disabled = false; renderMessaging();
+    }
+  }
+};
+$('vault-dialog').addEventListener('close', () => {
+  if (!$('vault-dialog').open) { $('vault-form').reset(); $('vault-error').textContent = ''; }
+});
+$('vault-dialog').addEventListener('cancel', event => {
+  if (messaging.unlocking) { event.preventDefault(); lockMessaging(); }
+});
+$('vault-toggle').onclick = () => messaging.client?.unlocked ? lockMessaging() : openVault();
+$('messaging-unlock').onclick = openVault;
+$('messaging-action').onclick = () => {
+  const status = messaging.result?.status;
+  runMessaging(status === 'initializing' ? 'initialize' : status === 'membership' ? 'reconcile' : 'sync');
+};
+$('composer-input').oninput = () => { $('send-message').disabled = !canSend() || !$('composer-input').value.trim(); };
+$('send-message').onclick = () => { if (canSend() && $('composer-input').value.trim()) runMessaging('send', $('composer-input').value); };
+$('composer-input').onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('send-message').click(); }
+};
+$('fingerprints-button').onclick = async () => {
+  const client = messaging.client, id = state.selected, epoch = messaging.epoch, selection = messaging.selection;
+  if (!client?.unlocked || !id) return;
+  try {
+    const fingerprints = await client.fingerprints(id);
+    if (epoch !== messaging.epoch || selection !== messaging.selection || !client.unlocked) return;
+    const list = $('fingerprint-list'); list.replaceChildren();
+    for (const item of fingerprints) {
+      const row = element('div', 'fingerprint-row');
+      const person = state.friends.friends.find(p => p.id === item.accountId);
+      row.append(element('strong', '', item.accountId === state.user.id ? state.user.username : person?.username || item.accountId), element('small', 'muted', item.deviceId), element('code', '', item.fingerprint)); list.append(row);
+    }
+    if (!fingerprints.length) list.append(element('p', 'muted', t('msg.noFingerprints')));
+    if (!$('fingerprints-dialog').open) $('fingerprints-dialog').showModal();
+  } catch (error) { if (epoch === messaging.epoch && selection === messaging.selection) fail(error); }
+};
+setInterval(() => { if (!document.hidden && messaging.client?.unlocked) syncSelected(); }, 30000);
 
 // ---------- Members ----------
 const narrow = window.matchMedia('(max-width: 1099px)');
@@ -287,9 +495,9 @@ function connect() {
   if (!state.user || state.socket || state.reconnect) return;
   const generation = state.generation;
   const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/events`); state.socket = socket;
-  socket.onopen = () => { state.retry = 1000; setOnline(true); refreshConversations(); };
+  socket.onopen = () => { if (generation !== state.generation || state.socket !== socket) return; state.retry = 1000; setOnline(true); refreshConversations(); };
   socket.onmessage = event => {
-    if (event.data !== 'refresh' || state.refreshTimer) return;
+    if (generation !== state.generation || state.socket !== socket || event.data !== 'refresh' || state.refreshTimer) return;
     state.refreshTimer = setTimeout(() => { state.refreshTimer = null; refreshConversations(); }, 200);
   };
   socket.onerror = () => socket.close();
@@ -369,11 +577,12 @@ async function openSettings() {
   paint($('settings-avatar'), user.username); $('settings-name').textContent = user.username;
   $('settings-role').textContent = user.is_admin ? t('settings.admin') : '';
   $('admin-note').hidden = !user.is_admin;
-  syncChoices(); $('settings-dialog').showModal();
+  syncChoices(); renderMessaging(); if (!$('settings-dialog').open) $('settings-dialog').showModal();
   try { await loadSessions(); } catch (error) { fail(error); }
 }
 async function signout(all) {
   if (all && !await confirmDialog({ title: t('confirm.allTitle'), text: t('confirm.allText'), action: t('settings.signOutAll') })) return;
+  lockMessaging();
   try { await api(all ? 'sessions/revoke-all' : 'logout', {}); signedOut(); toast(t('toast.signedOut')); }
   catch (error) { fail(error); }
 }
@@ -386,7 +595,10 @@ function syncChoices() {
 }
 
 // ---------- Wiring ----------
-document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
+document.querySelectorAll('[data-close]').forEach(b => { b.onclick = () => {
+  const dialog = b.closest('dialog');
+  if (dialog.id === 'vault-dialog' && messaging.unlocking) lockMessaging(); else dialog.close();
+}; });
 $('home-button').onclick = goHome;
 $('friends-button').onclick = () => showFriends();
 $('settings-button').onclick = $('user-settings').onclick = openSettings;

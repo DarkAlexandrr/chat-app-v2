@@ -50,15 +50,14 @@ async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<Friends
 #[serde(deny_unknown_fields)]
 struct FriendRequest { username: String }
 async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(input): Json<FriendRequest>) -> Result<Response> {
-    let user = current(&app, &headers).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
     limit(&app, peer.ip())?;
     let username = input.username.trim();
     if !valid_username(username) { return Ok(refuse(StatusCode::BAD_REQUEST, "Usernames contain 3–32 lowercase letters, numbers or underscores.")); }
-    let target: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE username=$1").bind(username).fetch_optional(&app.db).await?;
+    let target: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE username=$1").bind(username).fetch_optional(&mut *tx).await?;
     let Some(target) = target else { return Ok(refuse(StatusCode::NOT_FOUND, "No account with that username exists.")) };
     if target == user.id { return Ok(refuse(StatusCode::BAD_REQUEST, "You cannot send a friend request to yourself.")); }
     let (low, high) = pair(user.id, target);
-    let mut tx = app.db.begin().await?;
     // Lock both accounts in a fixed order so concurrent requests for one pair serialize.
     sqlx::query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE").bind(low).bind(high).execute(&mut *tx).await?;
     let blocked_by_me: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blocks WHERE blocker_id=$1 AND blocked_id=$2)").bind(user.id).bind(target).fetch_one(&mut *tx).await?;
@@ -78,8 +77,9 @@ async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAd
             false
         }
     };
+    let affected = affected(&mut tx, user.id, target).await?;
     tx.commit().await?;
-    workspace::notify(&app, vec![user.id, target]);
+    workspace::notify(&app, affected);
     Ok(Json(serde_json::json!({"accepted": accepted})).into_response())
 }
 /// Marks the pair as friends and makes sure their direct conversation exists with both members.
@@ -92,45 +92,55 @@ async fn befriend(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, low: Uuid, hig
     Ok(())
 }
 async fn accept(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<StatusCode> {
-    let user = current(&app, &headers).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
     let (low, high) = pair(user.id, id);
-    let mut tx = app.db.begin().await?;
     let requester: Option<Uuid> = sqlx::query_scalar("SELECT requester_id FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='pending' FOR UPDATE").bind(low).bind(high).fetch_optional(&mut *tx).await?;
     // Only the recipient of a pending request can accept it.
     if id == user.id || requester != Some(id) { return Err(Failure(StatusCode::NOT_FOUND)); }
     befriend(&mut tx, low, high).await?;
+    let affected = affected(&mut tx, user.id, id).await?;
     tx.commit().await?;
-    workspace::notify(&app, vec![user.id, id]);
+    workspace::notify(&app, affected);
     Ok(StatusCode::NO_CONTENT)
 }
 /// Declines an incoming request, cancels an outgoing one, or removes a friend.
 async fn remove(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<StatusCode> {
-    let user = current(&app, &headers).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
     let (low, high) = pair(user.id, id);
-    let deleted = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2").bind(low).bind(high).execute(&app.db).await?;
+    let deleted = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2").bind(low).bind(high).execute(&mut *tx).await?;
     if deleted.rows_affected() != 1 { return Err(Failure(StatusCode::NOT_FOUND)); }
-    workspace::notify(&app, vec![user.id, id]);
+    let affected = affected(&mut tx, user.id, id).await?;
+    tx.commit().await?;
+    workspace::notify(&app, affected);
     Ok(StatusCode::NO_CONTENT)
 }
 async fn block(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<StatusCode> {
-    let user = current(&app, &headers).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
     limit(&app, peer.ip())?;
     if id == user.id { return Err(Failure(StatusCode::BAD_REQUEST)); }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)").bind(id).fetch_one(&app.db).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)").bind(id).fetch_one(&mut *tx).await?;
     if !exists { return Err(Failure(StatusCode::NOT_FOUND)); }
     let (low, high) = pair(user.id, id);
-    let mut tx = app.db.begin().await?;
     sqlx::query("INSERT INTO blocks(blocker_id,blocked_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(user.id).bind(id).execute(&mut *tx).await?;
     // Pending requests are dropped; an accepted friendship is kept so unblocking restores the chat.
     sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='pending'").bind(low).bind(high).execute(&mut *tx).await?;
+    let affected = affected(&mut tx, user.id, id).await?;
     tx.commit().await?;
-    workspace::notify(&app, vec![user.id, id]);
+    workspace::notify(&app, affected);
     Ok(StatusCode::NO_CONTENT)
 }
 async fn unblock(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<StatusCode> {
-    let user = current(&app, &headers).await?;
-    let deleted = sqlx::query("DELETE FROM blocks WHERE blocker_id=$1 AND blocked_id=$2").bind(user.id).bind(id).execute(&app.db).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
+    let deleted = sqlx::query("DELETE FROM blocks WHERE blocker_id=$1 AND blocked_id=$2").bind(user.id).bind(id).execute(&mut *tx).await?;
     if deleted.rows_affected() != 1 { return Err(Failure(StatusCode::NOT_FOUND)); }
-    workspace::notify(&app, vec![user.id, id]);
+    let affected = affected(&mut tx, user.id, id).await?;
+    tx.commit().await?;
+    workspace::notify(&app, affected);
     Ok(StatusCode::NO_CONTENT)
+}
+
+// A pair policy change also invalidates snapshots for every affected group member.
+async fn affected(tx: &mut sqlx::Transaction<'_ , sqlx::Postgres>, a: Uuid, b: Uuid) -> Result<Vec<Uuid>> {
+    let mut users: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT user_id FROM members WHERE conversation_id IN (SELECT conversation_id FROM members WHERE user_id IN ($1,$2))").bind(a).bind(b).fetch_all(&mut **tx).await?;
+    users.extend([a,b]); users.sort(); users.dedup(); Ok(users)
 }

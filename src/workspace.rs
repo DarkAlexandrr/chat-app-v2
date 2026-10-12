@@ -41,7 +41,7 @@ async fn conversations(State(app): State<App>, headers: HeaderMap) -> Result<Jso
 #[serde(deny_unknown_fields)]
 struct NewConversation { title: String, usernames: Vec<String> }
 async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(input): Json<NewConversation>) -> Result<Response> {
-    let user = current(&app, &headers).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
     limit(&app, peer.ip())?;
     let title = input.title.trim();
     if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) || input.usernames.is_empty() || input.usernames.len() > 31 {
@@ -49,10 +49,9 @@ async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAdd
     }
     let mut usernames = input.usernames;
     usernames.sort(); usernames.dedup();
-    let mut tx = app.db.begin().await?;
     // Limit owned conversations, serializing concurrent creates for this account.
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE").bind(user.id).execute(&mut *tx).await?;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM conversations WHERE owner_id=$1").bind(user.id).fetch_one(&mut *tx).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM conversations WHERE creator_id=$1").bind(user.id).fetch_one(&mut *tx).await?;
     if count >= 100 { return Err(Failure(StatusCode::TOO_MANY_REQUESTS)); }
     let found = sqlx::query_as::<_, User>("SELECT id,username,is_admin FROM users WHERE username=ANY($1)").bind(&usernames).fetch_all(&mut *tx).await?;
     if found.len() != usernames.len() { return Err(Failure(StatusCode::BAD_REQUEST)); }
@@ -67,7 +66,7 @@ async fn create(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAdd
     ids.push(user.id); ids.sort(); ids.dedup();
     if ids.len() < 2 { return Err(Failure(StatusCode::BAD_REQUEST)); }
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO conversations(id,title,owner_id) VALUES($1,$2,$3)").bind(id).bind(title).bind(user.id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO conversations(id,title,owner_id,creator_id) VALUES($1,$2,$3,$3)").bind(id).bind(title).bind(user.id).execute(&mut *tx).await?;
     for member in &ids {
         sqlx::query("INSERT INTO members(conversation_id,user_id) VALUES($1,$2)").bind(id).bind(member).execute(&mut *tx).await?;
     }
@@ -90,8 +89,7 @@ async fn members(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMa
     Ok(Json(sqlx::query_as::<_, Member>("SELECT u.id,u.username FROM users u JOIN members m ON m.user_id=u.id WHERE m.conversation_id=$1 ORDER BY u.username LIMIT 32").bind(id).fetch_all(&app.db).await?))
 }
 async fn leave(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<Response> {
-    let user = current(&app, &headers).await?;
-    let mut tx = app.db.begin().await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
     let row: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as("SELECT owner_id,direct_low FROM conversations WHERE id=$1 FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
     let deleted = sqlx::query("DELETE FROM members WHERE conversation_id=$1 AND user_id=$2").bind(id).bind(user.id).execute(&mut *tx).await?;
     if deleted.rows_affected() != 1 { return Err(Failure(StatusCode::NOT_FOUND)); }
@@ -100,10 +98,11 @@ async fn leave(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap)
     let owner = row.and_then(|(owner, _)| owner);
     let mut affected: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM members WHERE conversation_id=$1 ORDER BY user_id").bind(id).fetch_all(&mut *tx).await?;
     if affected.is_empty() {
-        sqlx::query("DELETE FROM conversations WHERE id=$1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE conversations SET archived=true,owner_id=NULL WHERE id=$1").bind(id).execute(&mut *tx).await?;
     } else if owner == Some(user.id) {
         sqlx::query("UPDATE conversations SET owner_id=$2 WHERE id=$1").bind(id).bind(affected[0]).execute(&mut *tx).await?;
     }
+    sqlx::query("UPDATE conversations SET roster_version=roster_version+1 WHERE id=$1").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     affected.push(user.id); notify(&app, affected);
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -123,9 +122,10 @@ async fn sessions(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec
     Ok(Json(sqlx::query_as::<_, SessionInfo>("SELECT id,created_at,expires_at FROM sessions WHERE user_id=$1 AND expires_at>now() ORDER BY created_at DESC LIMIT 100").bind(user.id).fetch_all(&app.db).await?))
 }
 async fn revoke_one(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMap) -> Result<StatusCode> {
-    let user = current(&app, &headers).await?;
-    let deleted = sqlx::query("DELETE FROM sessions WHERE id=$1 AND user_id=$2").bind(id).bind(user.id).execute(&app.db).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
+    let deleted = sqlx::query("DELETE FROM sessions WHERE id=$1 AND user_id=$2").bind(id).bind(user.id).execute(&mut *tx).await?;
     if deleted.rows_affected() != 1 { return Err(Failure(StatusCode::NOT_FOUND)); }
+    tx.commit().await?;
     notify(&app, vec![user.id]);
     Ok(StatusCode::NO_CONTENT)
 }

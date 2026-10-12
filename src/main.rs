@@ -13,6 +13,7 @@ use tower_http::services::ServeDir;
 use uuid::Uuid;
 mod friends;
 mod workspace;
+mod messaging;
 
 #[derive(Clone)]
 struct App {
@@ -32,9 +33,9 @@ impl IntoResponse for Failure {
     }
 }
 impl From<sqlx::Error> for Failure {
-    fn from(error: sqlx::Error) -> Self {
-        // Log the error kind for operators; the client still receives a generic 500.
-        tracing::error!("database error: {error}");
+    fn from(_error: sqlx::Error) -> Self {
+        // SQL errors can include ciphertext, credentials or operational metadata.
+        tracing::error!("database operation failed");
         Self(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
@@ -104,10 +105,33 @@ async fn current(app: &App, headers: &HeaderMap) -> Result<User> {
     sqlx::query_as::<_, User>("SELECT u.id, u.username, u.is_admin FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=$1 AND s.expires_at>now()")
         .bind(digest(raw)).fetch_optional(&app.db).await?.ok_or(Failure(StatusCode::UNAUTHORIZED))
 }
-async fn session(app: &App, user: Uuid) -> Result<Response> {
+// One lock order for messaging, friendship/membership changes and session revocation.
+// Authentication is rechecked inside this transaction, not only before waiting.
+async fn authorized<'a>(app: &'a App, headers: &HeaderMap) -> Result<(sqlx::Transaction<'a, sqlx::Postgres>, User)> {
+    let raw = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("")
+        .split(';').find_map(|c| c.trim().strip_prefix("__Host-session=")).ok_or(Failure(StatusCode::UNAUTHORIZED))?;
+    if raw.len() != 43 || URL_SAFE_NO_PAD.decode(raw).map(|b| b.len() != 32 || URL_SAFE_NO_PAD.encode(&b) != raw).unwrap_or(true) {
+        return Err(Failure(StatusCode::UNAUTHORIZED));
+    }
+    // Reject unauthenticated traffic without joining the global lock queue.
+    current(app, headers).await?;
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(706318421)").execute(&mut *tx).await?;
+    let user = sqlx::query_as::<_, User>("SELECT u.id,u.username,u.is_admin FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp()")
+        .bind(digest(raw)).fetch_optional(&mut *tx).await?.ok_or(Failure(StatusCode::UNAUTHORIZED))?;
+    Ok((tx, user))
+}
+async fn session(app: &App, user: Uuid, verified_hash: &str) -> Result<Response> {
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(706318421)").execute(&mut *tx).await?;
+    // Argon2 runs outside this lock. A concurrent password reset invalidates
+    // the previously verified hash before any new session can be persisted.
+    let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1").bind(user).fetch_optional(&mut *tx).await?;
+    if stored.as_deref() != Some(verified_hash) { return Err(Failure(StatusCode::UNAUTHORIZED)); }
     let raw = token();
     sqlx::query("INSERT INTO sessions(token_hash,id,user_id,expires_at) VALUES($1,$2,$3,now()+interval '7 days')")
-        .bind(digest(&raw)).bind(Uuid::new_v4()).bind(user).execute(&app.db).await?;
+        .bind(digest(&raw)).bind(Uuid::new_v4()).bind(user).execute(&mut *tx).await?;
+    tx.commit().await?;
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!("__Host-session={raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800")).map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?);
     Ok(response)
@@ -119,14 +143,14 @@ async fn register(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketA
     let hashed = tokio::task::spawn_blocking(move || { let _permit = permit; hash_password(&input.password) }).await.map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?.map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
     let mut tx = app.db.begin().await?;
     let id = Uuid::new_v4();
-    let created = sqlx::query("INSERT INTO users(id,username,password_hash) VALUES($1,$2,$3)").bind(id).bind(input.username).bind(hashed).execute(&mut *tx).await;
+    let created = sqlx::query("INSERT INTO users(id,username,password_hash) VALUES($1,$2,$3)").bind(id).bind(input.username).bind(&hashed).execute(&mut *tx).await;
     match created {
         Ok(_) => (),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => return Err(Failure(StatusCode::CONFLICT)),
         Err(e) => return Err(e.into()),
     }
     tx.commit().await?;
-    session(&app, id).await
+    session(&app, id, &hashed).await
 }
 async fn login(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(input): Json<Credentials>) -> Result<Response> {
     limit(&app, peer.ip())?;
@@ -138,20 +162,22 @@ async fn login(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr
         let _permit = permit;
         PasswordHash::new(&encoded).map(|hash| Argon2::default().verify_password(input.password.as_bytes(), &hash).is_ok()).unwrap_or(false)
     }).await.map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR))?;
-    match user { Some(user) if verified => session(&app, user.id).await, _ => Err(Failure(StatusCode::UNAUTHORIZED)) }
+    match user { Some(user) if verified => session(&app, user.id, &user.password_hash).await, _ => Err(Failure(StatusCode::UNAUTHORIZED)) }
 }
 async fn me(State(app): State<App>, headers: HeaderMap) -> Result<Json<User>> { Ok(Json(current(&app, &headers).await?)) }
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
-    current(&app, &headers).await?;
+    let (mut tx, _user) = authorized(&app, &headers).await?;
     let raw = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').find_map(|c| c.trim().strip_prefix("__Host-session=")).ok_or(Failure(StatusCode::UNAUTHORIZED))?;
-    sqlx::query("DELETE FROM sessions WHERE token_hash=$1").bind(digest(raw)).execute(&app.db).await?;
+    sqlx::query("DELETE FROM sessions WHERE token_hash=$1").bind(digest(raw)).execute(&mut *tx).await?;
+    tx.commit().await?;
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("__Host-session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"));
     Ok(response)
 }
 async fn revoke(State(app): State<App>, headers: HeaderMap) -> Result<StatusCode> {
-    let user = current(&app, &headers).await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(user.id).execute(&app.db).await?;
+    let (mut tx, user) = authorized(&app, &headers).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(user.id).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn health(State(app): State<App>) -> Result<StatusCode> {
@@ -203,6 +229,7 @@ async fn main() -> anyhow::Result<()> {
             if !valid_credentials(username, &password) { bail!("Username: 3–32 lowercase letters/digits/underscore; password: 12–128 bytes"); }
             let hashed = hash_password(&password)?;
             let mut tx = db.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(706318421)").execute(&mut *tx).await?;
             let id: Option<Uuid> = sqlx::query_scalar("UPDATE users SET password_hash=$2 WHERE username=$1 AND is_admin=true RETURNING id")
                 .bind(username).bind(hashed).fetch_optional(&mut *tx).await?;
             let id = id.context("No administrator with that username; no account was changed")?;
@@ -247,6 +274,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/messages", get(blocked).post(blocked))
         .merge(workspace::routes())
         .merge(friends::routes())
+        .merge(messaging::routes())
         .fallback_service(ServeDir::new("/app/web"))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(), secure))

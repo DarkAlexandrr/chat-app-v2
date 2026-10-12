@@ -3,3 +3,4 @@ tls/
 target/
 backups/
 *.dump
+node_modules/

@@ -1,0 +1,19 @@
+{
+  "name": "private-chat-client",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/messaging.js --bundle --format=esm --target=es2022 --minify --legal-comments=eof --outfile=../web/messaging.js",
+    "test:browser": "node test/browser-runner.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.1.1",
+    "@noble/curves": "2.0.1",
+    "@noble/hashes": "2.0.1",
+    "ts-mls": "1.6.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10"
+  }
+}
