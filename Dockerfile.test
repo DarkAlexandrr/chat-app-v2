@@ -4,7 +4,9 @@ WORKDIR /build
 COPY Cargo.toml ./
 COPY migrations ./migrations
 COPY src ./src
-RUN cargo build --release && cargo test --no-run
+# Compile the test harness first so test errors fail before the slower release build.
+RUN cargo test --no-run
+RUN cargo build --release --locked --offline
 COPY web /app/web
 CMD ["cargo", "test", "--locked", "--offline"]
 

@@ -527,15 +527,18 @@ async fn postgres_router_contracts() {
         }
     };
     let test_pool = pool.clone();
-    // A task boundary catches test assertion panics so cleanup still runs.
-    let outcome = tokio::spawn(async move {
-        populated_migration_upgrade(&test_pool).await;
-        sqlx::migrate!("./migrations").run(&test_pool).await.unwrap();
-        let h = Harness::start(test_pool).await;
-        auth_and_validation(&h).await;
-        retries_receipts_and_policy(&h).await;
-        burns_and_bootstrap_race(&h).await;
-        leave_reconciliation_and_races(&h).await;
+    // A local task catches assertion panics without requiring SQLx migration
+    // futures to be Send. Cleanup still runs after the task has unwound.
+    let outcome = tokio::task::LocalSet::new().run_until(async move {
+        tokio::task::spawn_local(async move {
+            populated_migration_upgrade(&test_pool).await;
+            sqlx::migrate!("./migrations").run(&test_pool).await.unwrap();
+            let h = Harness::start(test_pool).await;
+            auth_and_validation(&h).await;
+            retries_receipts_and_policy(&h).await;
+            burns_and_bootstrap_race(&h).await;
+            leave_reconciliation_and_races(&h).await;
+        }).await
     }).await;
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE")).execute(&admin).await.unwrap();
