@@ -22,6 +22,12 @@ MLS_TEST_BROWSER='/path/to/msedge-or-chromium' npm run test:browser
 
 The runner starts a temporary loopback-only test server, creates its own browser profile and removes that profile on completion. It does not start the production app or access its database.
 
+## Actual Rust HTTPS integration
+
+`test/http-integration.js` exercises the production coordinator and MLS adapter against the isolated Rust/PostgreSQL server, not an in-memory transport. Run it through `sh ops/check-encryption.sh` from the disposable repository checkout (see `../ENCRYPTION-TESTING.md`). It requires the exact test origin, explicit disposable opt-in and the generated test certificate trust; it refuses production URLs and disabled TLS verification.
+
+This complements, but does not replace, actual browser IndexedDB/UI tests. Never point the integration runner at production or copy its generated TLS keys into a real deployment.
+
 ## Independent protocol vectors
 
 The suite-1 passive-client tests use working-group fixtures pinned to:

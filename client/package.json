@@ -5,6 +5,7 @@
   "scripts": {
     "build": "esbuild src/messaging.js --bundle --format=esm --target=es2022 --minify --legal-comments=eof --outfile=../web/messaging.js",
     "test:browser": "node test/browser-runner.js",
+    "test:http": "node test/http-integration.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

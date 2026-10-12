@@ -302,6 +302,10 @@ async fn welcome(State(app): State<App>, Path(id): Path<Uuid>, Query(q): Query<W
     Ok(Json(match w { Some(w) => serde_json::json!({"bytes":STANDARD.encode(w.bytes),"package_id":w.package_id,"cursor":w.cursor,"epoch":w.epoch,"roster_version":w.roster_version,"created_at":w.created_at,"roster":parse_roster(&w.roster)?}), None => serde_json::Value::Null }))
 }
 #[cfg(test)]
+#[path = "messaging_router_tests.rs"]
+mod router_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -357,6 +361,7 @@ Connection: close
     #[tokio::test]
     #[ignore = "requires migrated TEST_DATABASE_URL"]
     async fn sql_policy_and_burned_package_invariants() {
+        assert_eq!(std::env::var("TEST_MESSAGING_DISPOSABLE").as_deref(), Ok("1"), "requires an explicitly disposable test database");
         let db = PgPoolOptions::new().max_connections(1)
             .connect(&std::env::var("TEST_DATABASE_URL").expect("dedicated migrated test DB required")).await.unwrap();
         let mut tx = db.begin().await.unwrap();

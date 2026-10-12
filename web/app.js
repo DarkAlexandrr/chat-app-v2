@@ -189,9 +189,9 @@ function renderSelected() {
 }
 
 // ---------- Encrypted messaging ----------
-const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false };
+const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false, failedSend: null };
 function clearConversationMessages() {
-  messaging.selection++; messaging.result = null; messaging.error = ''; messaging.busy = false; messaging.catchup = false;
+  messaging.selection++; messaging.result = null; messaging.error = ''; messaging.busy = false; messaging.catchup = false; messaging.failedSend = null;
   $('message-list').replaceChildren(); $('fingerprint-list').replaceChildren(); $('composer-input').value = '';
   if ($('fingerprints-dialog').open) $('fingerprints-dialog').close();
 }
@@ -278,13 +278,23 @@ async function runMessaging(method, text) {
   const generation = state.generation, selection = messaging.selection, epoch = messaging.epoch;
   const live = () => generation === state.generation && selection === messaging.selection && epoch === messaging.epoch && state.selected === c.id && client === messaging.client && client.unlocked;
   messaging.busy = true; messaging.error = '';
-  if (method === 'send') messaging.result = { ...messaging.result, messages: [...(messaging.result?.messages || []), { id: 'ui-pending', text, account_id: state.user.id, created_at: null, status: 'pending' }] };
+  if (method === 'send') {
+    messaging.failedSend = { text, knownIds: new Set((messaging.result?.messages || []).map(message => message.id)) };
+    messaging.result = { ...messaging.result, messages: [...(messaging.result?.messages || []), { id: 'ui-pending', text, account_id: state.user.id, created_at: null, status: 'pending' }] };
+  }
   renderMessaging();
   try {
     const result = await client[method](c.id, text);
     if (!live()) return;
     messaging.result = result;
-    if (method === 'send') $('composer-input').value = '';
+    const failedSend = messaging.failedSend;
+    // A retry can confirm the durable outbox after the original send lost its
+    // acknowledgement. Do not leave the confirmed text armed for another send.
+    const confirmed = failedSend && (result.messages || []).some(message =>
+      !failedSend.knownIds.has(message.id) && message.account_id === state.user.id &&
+      message.status === 'sent' && message.text === failedSend.text);
+    if (method === 'send' || (confirmed && $('composer-input').value === failedSend.text)) $('composer-input').value = '';
+    if (method === 'send' || confirmed || result.status === 'ready') messaging.failedSend = null;
   } catch (error) {
     if (!live()) return;
     if (error.status === 401) { fail(error); return; }

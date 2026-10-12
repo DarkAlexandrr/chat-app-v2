@@ -1,0 +1,2 @@
+# VPS scripts must remain POSIX-readable when checked out on Windows.
+*.sh text eol=lf

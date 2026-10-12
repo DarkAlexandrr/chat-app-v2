@@ -1,0 +1,17 @@
+# Disposable integration images only; TLS fixtures are mounted by the validation script.
+FROM rust:1.90-bookworm AS backend-check
+WORKDIR /build
+COPY Cargo.toml ./
+COPY migrations ./migrations
+COPY src ./src
+RUN cargo build --release && cargo test --no-run
+COPY web /app/web
+CMD ["cargo", "test", "--locked", "--offline"]
+
+FROM node:24-bookworm-slim AS client-check
+WORKDIR /client
+COPY client/package.json client/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY client/src ./src
+COPY client/test ./test
+CMD ["node", "test/http-integration.js"]

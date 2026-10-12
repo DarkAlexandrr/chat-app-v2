@@ -2,7 +2,7 @@
 
 ## Current release status
 
-The encrypted client, local vault, ciphertext transport, and UI are implemented locally, but **production messaging remains disabled** until Rust/PostgreSQL and real client/server integration are verified. Do not change `/api/capabilities` to claim success merely because browser crypto tests pass.
+The encrypted client, local vault, ciphertext transport, and UI are implemented. The VPS successfully built revision `73f8e83` in release mode and passed seven Rust unit tests. Its standalone migration command reported no error, but the ignored PostgreSQL test did **not** run: a pasted command was split into two shell commands. **Production messaging remains disabled** pending the expanded PostgreSQL and real HTTPS client/server checks below, followed by browser UI validation. Do not change `/api/capabilities` to claim success merely because browser crypto tests pass.
 
 There is no plaintext fallback. Existing accounts, PostgreSQL volume and TLS configuration must be preserved. This document describes validation, not proof of a deployment or security audit.
 
@@ -14,20 +14,27 @@ See `client/README.md` for Node tests, independently pinned MLS working-group ve
 
 Run as `deploy` from `/home/deploy/chat-app-v2` after the reviewed code has been pushed and pulled. **Do not run these against your production database.** `compose.test.yaml` uses a distinct project, disposable PostgreSQL tmpfs, no host ports and no production TLS/volume mounts. Its fixed password is only for disposable test data and is not a production credential.
 
+Create a fresh disposable checkout without switching the production checkout's branch:
+
 ```sh
 cd /home/deploy/chat-app-v2
-sudo docker compose -f compose.test.yaml build backend-check
-sudo docker compose -f compose.test.yaml run --rm backend-check cargo test
-sudo docker compose -f compose.test.yaml run --rm backend-check /build/target/release/private-chat migrate
-sudo docker compose -f compose.test.yaml run --rm backend-check cargo test messaging::tests::sql_policy_and_burned_package_invariants -- --ignored
-sudo docker compose -f compose.test.yaml down
+git fetch origin feature/encrypted-messaging
+CHECK_DIR=$(mktemp -d /home/deploy/chat-encryption-check.XXXXXX)
+git archive origin/feature/encrypted-messaging | tar -x -C "$CHECK_DIR"
+cd "$CHECK_DIR"
+sh ops/check-encryption.sh
 ```
 
-These commands build Rust in Docker on the VPS, not the Windows PC. If any command fails, retain its output and stop; do not migrate/restart production or enable messaging. Test container cleanup does not use `down -v` and does not name the production Compose project. The test DB disappears with its container.
+Run each line only after the preceding line succeeds. The final script is one command: it builds test images, migrates the disposable database, runs Rust tests **including ignored database tests**, then runs the production MLS coordinator against the real Rust HTTPS server and PostgreSQL. It stops on failure and cleans up the test containers on exit. Retain the full output. Debug tests are compiled into the test image once rather than recompiled in every disposable container.
+
+The test server has no published ports. The script requires `openssl` on the VPS and creates a fresh two-day certificate/private key in its own restrictive temporary directory, mounts that directory read-only into the test services, and deletes those fixtures on exit. They are never production certificates and are not embedded in images. The Node client trusts that certificate with `NODE_EXTRA_CA_CERTS`, checks its hostname, and refuses a production origin or disabled TLS verification. The script overrides the default Compose project with a unique per-run name and cleans up only that run. Existing `private-chat-check` containers from earlier manual checks and all production containers are left untouched.
+
+These commands build Rust in Docker on the VPS, not the Windows PC. If anything fails, do not migrate/restart production or enable messaging. Cleanup does not use `down -v` and does not name the production Compose project. The test DB disappears with its container. This test suite is not a security audit or an actual browser UI test.
 
 ## Remaining launch checks
 
-- Full HTTP endpoints against the test database: two accounts/device enrollment, exact key-package retries, concurrent bootstrap, receipt retries, send/block/leave ordering, expired sessions and byte limits.
+- Run the new HTTP/PostgreSQL suite on the VPS and retain its output: endpoint authorization, immutable retries, burned packages, concurrent bootstrap, receipt ownership, block/leave ordering, expired/revoked sessions, body limits and populated legacy-schema migration. Opaque Rust test fixtures establish transport policy, not MLS validity.
+- Run the new HTTPS client suite: real account cookies, production vault/MLS coordinator, offline Welcome, bidirectional DM and group text, exact retry after local acknowledgement persistence failure, removal and block/unblock. Its encrypted in-memory vault storage is not browser IndexedDB.
 - Actual browser UI against that Rust server: vault setup/unlock, DM and three-member group send/reload, offline recipient, membership removal, blocking, missing state and tab contention.
 - Confirm current backend compilation and migration on populated test fixtures before applying to existing production data.
 - Review permanent storage quotas and messaging limitations. No multi-device replacement or recovery is supported in this release.
