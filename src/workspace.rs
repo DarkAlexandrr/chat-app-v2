@@ -17,7 +17,8 @@ pub fn routes() -> Router<App> {
 }
 async fn capabilities(State(app): State<App>, headers: HeaderMap) -> Result<Json<serde_json::Value>> {
     current(&app, &headers).await?;
-    Ok(Json(serde_json::json!({"messaging":false,"attachments":false,"calls":false,"audit":false,"reason":"MLS integration and verification are required before messaging can be enabled."})))
+    let enabled = std::env::var("MESSAGING_ENABLED").as_deref() == Ok("true");
+    Ok(Json(serde_json::json!({"messaging":enabled,"attachments":false,"calls":false,"audit":false,"reason":if enabled { "Encrypted text messaging: one browser/device per account; no recovery or attachments." } else { "Encrypted messaging is disabled by the operator." }})))
 }
 #[derive(Serialize, FromRow)]
 struct Conversation { id: Uuid, title: String, owner_id: Option<Uuid>, created_at: DateTime<Utc>, member_count: i64, direct: bool, peer_id: Option<Uuid>, peer: Option<String>, status: String }

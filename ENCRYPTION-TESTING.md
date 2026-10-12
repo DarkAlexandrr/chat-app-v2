@@ -2,7 +2,9 @@
 
 ## Current release status
 
-The encrypted client, local vault, ciphertext transport, and UI are implemented. The VPS successfully built revision `73f8e83` in release mode and passed seven Rust unit tests. Its standalone migration command reported no error, but the ignored PostgreSQL test did **not** run: a pasted command was split into two shell commands. **Production messaging remains disabled** pending the expanded PostgreSQL and real HTTPS client/server checks below, followed by browser UI validation. Do not change `/api/capabilities` to claim success merely because browser crypto tests pass.
+Revision `3b2e2c7` successfully compiled on the VPS and passed **all nine Rust tests**, including PostgreSQL router/policy/race tests and populated legacy migration fixtures. The real HTTPS production-MLS-coordinator test also passed: device/package retries, offline Welcome, bidirectional DM text, durable retry/reload, three-member group removal, block/unblock and logout. The disposable environment was cleaned up. Local client/MLS/vector/UI regressions passed (38 tests), and actual Edge crypto/IndexedDB tests passed.
+
+Messaging is now available as an explicit operator opt-in (`MESSAGING_ENABLED=true`); it defaults off. This flag controls UI capability discovery, not server authorization or encryption enforcement. Actual browser UI against the deployed backend remains a pilot smoke test, not a previously verified result. See `ENCRYPTION-DEPLOY.md`. No formal security audit or Firefox/WebKit validation is claimed.
 
 There is no plaintext fallback. Existing accounts, PostgreSQL volume and TLS configuration must be preserved. This document describes validation, not proof of a deployment or security audit.
 
@@ -38,4 +40,4 @@ These commands build Rust in Docker on the VPS, not the Windows PC. If anything 
 - Actual browser UI against that Rust server: vault setup/unlock, DM and three-member group send/reload, offline recipient, membership removal, blocking, missing state and tab contention.
 - Confirm current backend compilation and migration on populated test fixtures before applying to existing production data.
 - Review permanent storage quotas and messaging limitations. No multi-device replacement or recovery is supported in this release.
-- Enable the capability only after those checks, then produce separate production backup/migrate/restart instructions. Never restore stale private MLS state as a send-capable recovery method.
+- For a pilot after the successful isolated checks, follow `ENCRYPTION-DEPLOY.md` and perform its browser smoke test. Keep the UI flag off for a wider rollout until pilot results are satisfactory. Never restore stale private MLS state as a send-capable recovery method.
