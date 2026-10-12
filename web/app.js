@@ -15,7 +15,10 @@ async function api(path, body) {
     throw new Error(error.name === 'TimeoutError' ? 'The server took too long to respond. Please try again.' : 'Cannot connect to the server. Check your internet connection and try again.');
   }
   if (!response.ok) {
-    const messages = { 400: path === 'register' ? 'Use a valid username and a password of 12–128 UTF-8 bytes.' : 'Check the conversation name and usernames. All accounts must exist.', 401: path === 'login' ? 'Incorrect username or password. Admin accounts use the same sign-in form.' : 'Your session has expired. Please sign in again.', 403: 'Request rejected. Open the configured HTTPS domain. The server PUBLIC_ORIGIN must match it exactly.', 404: 'Not found or no longer accessible.', 409: 'This username is already taken. Choose another one or sign in.', 429: 'Too many attempts. Wait one minute before trying again.', 503: 'Server is busy. Please try again shortly.' };
+    let detail = {};
+    try { detail = await response.json(); } catch {}
+    const forbidden = detail.reason === 'origin' ? `Request rejected: this page's address (${location.origin}) does not match the server's configured PUBLIC_ORIGIN.` : 'You do not have permission to do that.';
+    const messages = { 400: path === 'register' ? 'Use a valid username and a password of 12–128 UTF-8 bytes.' : 'Check the conversation name and usernames. All accounts must exist.', 401: path === 'login' ? 'Incorrect username or password. Admin accounts use the same sign-in form.' : 'Your session has expired. Please sign in again.', 403: forbidden, 404: 'Not found or no longer accessible.', 409: 'This username is already taken. Choose another one or sign in.', 429: 'Too many attempts. Wait one minute before trying again.', 503: 'Server is busy. Please try again shortly.' };
     const error = new Error(messages[response.status] || `The server could not complete your request (HTTP ${response.status}). Please try again later.`); error.status = response.status; throw error;
   }
   if (response.status === 204) return null;
@@ -23,7 +26,7 @@ async function api(path, body) {
 }
 function element(tag, className, text) { const el = document.createElement(tag); if (className) el.className = className; if (text !== undefined) el.textContent = text; return el; }
 function avatar(name) { return name.slice(0, 2).toUpperCase(); }
-function disconnect() { clearTimeout(state.reconnect); clearTimeout(state.refreshTimer); if (state.socket) { state.socket.onclose = null; state.socket.close(); state.socket = null; } }
+function disconnect() { clearTimeout(state.reconnect); clearTimeout(state.refreshTimer); state.reconnect = null; state.refreshTimer = null; if (state.socket) { state.socket.onclose = null; state.socket.close(); state.socket = null; } }
 function signedOut() {
   disconnect(); state.generation++; state.user = null; state.conversations = []; state.selected = null;
   $('auth').hidden = false; $('workspace').hidden = true;
@@ -34,6 +37,9 @@ async function refreshSession() {
   let user;
   try { user = await api('me'); }
   catch (error) { if (error.status === 401) signedOut(); else showError(error.message); return; }
+  await showWorkspace(user);
+}
+async function showWorkspace(user) {
   state.user = user; $('auth').hidden = true; $('workspace').hidden = false;
   $('self-name').textContent = user.username; $('self-avatar').textContent = avatar(user.username); $('admin-button').hidden = !user.is_admin;
   await refreshConversations(); connect();
@@ -137,10 +143,12 @@ $('auth-form').onsubmit = async event => {
   $('auth-form').setAttribute('aria-busy', 'true'); $('auth-status').textContent = '';
   try {
     await api(state.registration ? 'register' : 'login', { username, password });
-    const user = await api('me');
-    event.target.reset(); state.generation++; state.user = user;
-    await refreshSession();
-    if (!state.user) throw new Error('Sign-in could not be verified. Enable cookies and use https://chat.alexprojects.fun.');
+    event.target.reset();
+    // The server set an HttpOnly cookie; confirm the browser actually sends it back.
+    let user;
+    try { user = await api('me'); }
+    catch (error) { throw new Error(error.status === 401 ? 'Signed in, but the browser did not keep the session cookie. Allow cookies for this site and open it via its HTTPS address.' : error.message); }
+    state.generation++; showWorkspace(user);
   }
   catch (error) { $('auth-status').textContent = error.message; showError(error.message); }
   finally { fields.password.value = ''; fields.confirmation.value = ''; button.disabled = false; button.textContent = state.registration ? 'Sign up' : 'Sign in'; $('auth-form').setAttribute('aria-busy', 'false'); }
@@ -152,7 +160,7 @@ $('conversation-form').onsubmit = async event => {
   try {
     const conversation = await api('conversations', { title: event.target.elements.title.value.trim(), usernames });
     $('new-dialog').close(); event.target.reset(); await refreshConversations(); selectConversation(conversation.id); toast('Conversation created. Encryption setup is still pending.');
-  } catch (error) { $('new-status').textContent = error.message; }
+  } catch (error) { $('new-status').textContent = error.message; if (error.status === 401) signedOut(); showError(error.message); }
   finally { button.disabled = false; }
 };
 $('conversation-filter').oninput = renderConversations;

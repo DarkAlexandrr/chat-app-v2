@@ -31,7 +31,11 @@ impl IntoResponse for Failure {
     }
 }
 impl From<sqlx::Error> for Failure {
-    fn from(_: sqlx::Error) -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR) }
+    fn from(error: sqlx::Error) -> Self {
+        // Log the error kind for operators; the client still receives a generic 500.
+        tracing::error!("database error: {error}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR)
+    }
 }
 type Result<T> = std::result::Result<T, Failure>;
 #[derive(Deserialize)]
@@ -71,8 +75,10 @@ fn limit(app: &App, ip: std::net::IpAddr) -> Result<()> {
 async fn secure(State(app): State<App>, request: axum::extract::Request, next: Next) -> Response {
     // Reject cross-origin writes, including login. No CORS is enabled.
     if !matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD) {
-        if request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(app.origin.as_str()) {
-            return Failure(StatusCode::FORBIDDEN).into_response();
+        let received = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        if received != Some(app.origin.as_str()) {
+            tracing::warn!("rejected write to {}: Origin {:?} does not match PUBLIC_ORIGIN {:?}", request.uri().path(), received, app.origin.as_str());
+            return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Forbidden", "reason": "origin"}))).into_response();
         }
     }
     let mut response = next.run(request).await;
@@ -204,8 +210,9 @@ async fn main() -> anyhow::Result<()> {
         "serve" => (),
         _ => bail!("Expected serve, migrate, invite, bootstrap-admin, or reset-admin-password"),
     }
-    let origin = std::env::var("PUBLIC_ORIGIN").context("PUBLIC_ORIGIN required")?;
-    if !origin.starts_with("https://") || origin.ends_with('/') { bail!("PUBLIC_ORIGIN must be an HTTPS origin without trailing slash"); }
+    let origin = std::env::var("PUBLIC_ORIGIN").context("PUBLIC_ORIGIN required")?.trim().to_string();
+    if !origin.starts_with("https://") || origin.ends_with('/') || origin.contains(['"', '\'', ' ']) { bail!("PUBLIC_ORIGIN must be an HTTPS origin without quotes or trailing slash"); }
+    tracing::warn!("serving with PUBLIC_ORIGIN {origin}");
     let tls = RustlsConfig::from_pem_file("/tls/fullchain.pem", "/tls/privkey.pem").await?;
     #[cfg(unix)] {
         let config = tls.clone();
