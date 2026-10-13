@@ -366,6 +366,12 @@ async fn burns_and_bootstrap_race(h: &Harness) {
     assert_eq!((one.status, two.status), (200, 200)); assert_eq!(one.body, two.body);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM crypto_events WHERE conversation_id=$1")
         .bind(id).fetch_one(&h.db).await.unwrap(); assert_eq!(count, 1);
+    let stale = h.prepare(&h.b, id, Uuid::new_v4(), 200).await;
+    assert_eq!(stale["snapshot"]["initialized"], true);
+    assert_eq!(stale["packages"], json!([]));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM crypto_preparations WHERE conversation_id=$1")
+        .bind(id).fetch_one(&h.db).await.unwrap();
+    assert_eq!(count, 1, "stale initialization creates no preparation lease");
     h.package(&h.a, 6).await; h.package(&h.b, 7).await;
     let abandoned = h.group(&[&h.a, &h.b], false).await;
     let op = Uuid::new_v4();

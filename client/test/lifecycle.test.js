@@ -156,3 +156,52 @@ test('package inventory replenishes only deficit, retains old material and persi
   assert.ok(vault.writes[1].value.packages.find(p => p.id === 'consumed'));
   assert.equal(calls.length, 2);
 });
+
+test('send preserves a verified non-ready result without creating ciphertext', async () => {
+  const { messaging, vault } = active(async () => ({ status: 'blocked', ready: false }));
+  await assert.rejects(messaging.send(GROUP, 'Keep this draft'), error => {
+    assert.equal(error.code, 'NOT_READY');
+    assert.equal(error.result.status, 'blocked');
+    assert.deepEqual(error.result.messages, []);
+    return true;
+  });
+  assert.deepEqual(vault.writes, []);
+});
+
+test('late prepare response cannot initialize or continue readiness after account switch', async () => {
+  const entered = deferred(), release = deferred(), calls = [];
+  const head = { initialized: false, ready: true, status: 'uninitialized', group_id: GROUP,
+    cursor: 0, epoch: 0, roster_version: 1, desired: [] };
+  const { messaging, vault } = active(async path => {
+    calls.push(path);
+    if (path.endsWith('/crypto')) return head;
+    entered.resolve();
+    await release.promise;
+    return { snapshot: head, packages: [] };
+  });
+  const pending = messaging.ensureReady(GROUP);
+  const rejected = assert.rejects(pending, /locked/);
+  await entered.promise;
+  switchAccount(messaging);
+  release.resolve();
+  await rejected;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(vault.writes, []);
+  assert.ok(vault.reads.every(key => key === GROUP));
+});
+
+test('readiness prepare conflict backoff stays fenced after logout', async () => {
+  const calls = [];
+  const { messaging, vault } = active(async path => {
+    calls.push(path);
+    if (path.endsWith('/crypto')) return { initialized: false, ready: true, status: 'uninitialized',
+      group_id: GROUP, cursor: 0, epoch: 0, roster_version: 1, desired: [] };
+    // Switch in the microtask after request checks liveness but before the
+    // conflict backoff finishes. No retry is allowed under the new account.
+    setTimeout(() => switchAccount(messaging), 0);
+    throw Object.assign(new Error('Lease busy'), { status: 409 });
+  });
+  await assert.rejects(messaging.ensureReady(GROUP), /locked/);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(vault.writes, []);
+});

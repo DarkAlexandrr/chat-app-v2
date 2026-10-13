@@ -6,6 +6,12 @@ Existing passphrase vaults ask for their old passphrase once to preserve the exi
 
 The browser stores a nonextractable AES-GCM CryptoKey in IndexedDB alongside encrypted records. This removes passphrase-based protection against browser-profile theft; anyone who can run JavaScript in that browser origin can use the key. Logout clears application memory/UI, not the persisted key. Messages remain MLS encrypted over the network and in server storage. This does not provide key recovery, device replacement or multi-device support.
 
+## Readiness race fix
+
+Routine receive synchronization keeps the composer editable while send submission remains serialized. Readiness advances through bounded initialization/reconciliation instead of stopping after one intermediate result. Concurrent initialization joins the winning Welcome; an already initialized, reconciled server head does not create a needless preparation lease. Definitively rejected concurrent sends recover using bounded retries and fresh sender generations, never ratchet rollback. Ambiguous acknowledgements retain the exact durable outbox for resolution; they do not trigger a new send.
+
+After updating, test two enrolled accounts sending/replying concurrently, reloading history, offline reconnect, and a group membership change. Check draft preservation and absence of duplicate messages. Hard-refresh to load new JavaScript; **do not clear site data or encryption keys**. Run the isolated checks in `ENCRYPTION-TESTING.md` before production because this fix also changes the Rust preparation endpoint. Local validation for this patch: client bundle rebuilt; 52 Node regressions passed, zero failed, four independent-vector tests skipped because external fixtures were not configured. Rust/PostgreSQL and actual deployed browser checks were not run locally; use the isolated VPS harness before production.
+
 ## Existing VPS update (deploy)
 
 Run commands separately, stop on errors. Preserve `.env`, TLS, accounts and volumes. If tracked local edits exist, stop to preserve them first.

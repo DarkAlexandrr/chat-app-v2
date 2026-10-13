@@ -8,6 +8,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
 const section = source.slice(source.indexOf('// ---------- Encrypted messaging ----------'), source.indexOf('// ---------- Members ----------'));
 function harness(client) {
+  client.ensureReady ??= client.sync;
   const nodes = new Map();
   const makeNode = () => ({ value: '', hidden: false, disabled: false, open: false,
     textContent: '', children: [], append(...children) { this.children.push(...children); },
@@ -100,15 +101,53 @@ test('chat markup and renderer contain no manual messaging lock/unlock controls'
   assert.doesNotMatch(source, /\$\('(?:messaging-unlock|vault-toggle|vault-state)'\)/);
 });
 
-test('sync automatically initializes and reconciles instead of asking for an unlock', async () => {
-  for (const status of ['initializing', 'membership']) {
-    let called = 0;
-    const method = status === 'initializing' ? 'initialize' : 'reconcile';
-    const client = { unlocked: true, sync: async () => ({ status, messages: [] }),
-      [method]: async () => { called++; return { status: 'ready', messages: [] }; } };
-    const ui = harness(client);
-    await ui.runMessaging('sync');
-    assert.equal(called, 1);
-    assert.equal(ui.canSend(), true);
-  }
+test('sync uses bounded coordinator readiness instead of one-step UI initialization', async () => {
+  let called = 0;
+  const ui = harness({ unlocked: true,
+    ensureReady: async () => { called++; return { status: 'ready', messages: [] }; },
+    sync: async () => { throw new Error('Raw sync must not drive UI readiness'); } });
+  await ui.runMessaging('sync');
+  assert.equal(called, 1);
+  assert.equal(ui.canSend(), true);
+});
+
+test('background receive sync keeps typing available but serializes send submission', async () => {
+  let finish;
+  const ui = harness({ unlocked: true, ensureReady: () => new Promise(resolve => { finish = resolve; }) });
+  ui.$('composer-input').value = 'draft';
+  const syncing = ui.runMessaging('sync');
+  assert.equal(ui.$('composer-input').disabled, false);
+  assert.equal(ui.$('send-message').disabled, true);
+  finish({ status: 'ready', messages: [sent('incoming', 'hello', 'peer')] });
+  await syncing;
+  assert.equal(ui.$('composer-input').value, 'draft');
+  assert.equal(ui.canSend(), true);
+});
+
+test('typing during send does not erase the newer draft on acceptance', async () => {
+  let finish;
+  const ui = harness({ unlocked: true, send: () => new Promise(resolve => { finish = resolve; }) });
+  ui.$('composer-input').value = 'hello';
+  const sending = ui.runMessaging('send', 'hello');
+  ui.$('composer-input').value = 'next message';
+  finish({ status: 'ready', messages: [sent('accepted', 'hello')] });
+  await sending;
+  assert.equal(ui.$('composer-input').value, 'next message');
+});
+
+test('definitive rejection preserves verified readiness and unsent draft without another refresh', async () => {
+  const result = { status: 'ready', messages: [sent('incoming', 'peer message', 'peer')] };
+  const ui = harness({ unlocked: true, send: async () => { throw Object.assign(new Error('Changed'), { code: 'SEND_REJECTED', result }); } });
+  ui.$('composer-input').value = 'hello';
+  await ui.runMessaging('send', 'hello');
+  assert.equal(ui.$('composer-input').value, 'hello');
+  assert.equal(ui.canSend(), true);
+  assert.equal(ui.messaging.error, 'msg.notSent');
+});
+
+test('actual missing keys disable typing and submission after sync', async () => {
+  const ui = harness({ unlocked: true, ensureReady: async () => ({ status: 'missing_keys', messages: [] }) });
+  await ui.runMessaging('sync');
+  assert.equal(ui.$('composer-input').disabled, true);
+  assert.equal(ui.canSend(), false);
 });

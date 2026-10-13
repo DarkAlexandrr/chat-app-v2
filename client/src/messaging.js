@@ -1,6 +1,8 @@
 import * as mls from './mls.js';
 import { Vault } from './vault.js';
 
+const READINESS_ATTEMPTS = 3;
+const SEND_ATTEMPTS = 3;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const toBase64 = bytes => {
   let text = '';
@@ -302,92 +304,137 @@ export class Messaging {
     return { record: await this.save(id, record, record.value, live), accepted: true };
   }
 
-  async initialize(id) {
-    return this.withGroup(id, async live => {
-      const existing = await this.readRecord(id, live);
-      if (existing && !existing.value.abandoned) return this.syncLocked(id, live);
-      const operation = crypto.randomUUID();
-      const prepared = await this.request(`conversations/${id}/crypto/prepare`, { device_id: live.device.deviceId, operation_id: operation }, live);
-      const head = prepared.snapshot;
-      const pins = await this.pin(head.desired, live);
-      const ownRecord = await this.readRecord(live.account, live);
-      const ownPrepared = prepared.packages.find(p => p.device_id === live.device.deviceId);
-      const own = ownRecord.value.packages.find(p => p.id === ownPrepared?.package_id);
-      if (!own) throw new Error('Private initialization key package is missing');
-      const state = await mls.create(head.group_id, own, [live.device]);
+  async ensureReady(id) {
+    return this.withGroup(id, live => this.ensureReadyLocked(id, live));
+  }
+
+  async ensureReadyLocked(id, live) {
+    let synced = await this.syncLocked(id, live);
+    for (let attempt = 0; attempt < READINESS_ATTEMPTS; attempt++) {
+      if (synced.status === 'initializing') synced = await this.initializeLocked(id, live, synced.head);
+      else if (synced.status === 'membership') synced = await this.reconcileLocked(id, live, synced);
+      else return synced;
       live();
-      const proposals = [];
-      for (const p of prepared.packages) {
-        if (p.device_id === live.device.deviceId) continue;
-        proposals.push({ proposalType: 'add', add: { keyPackage: await mls.validatePackage(fromBase64(p.bytes), pins) } });
-        live();
-      }
-      const added = await mls.commit(state, proposals, pins);
-      const request = {
-        device_id: live.device.deviceId, operation_id: operation, expected_cursor: head.cursor,
-        expected_epoch: head.epoch, roster_version: head.roster_version, kind: 'init',
-        bytes: toBase64(added.bytes), roster: wireRoster(added.state),
-        welcome: added.welcome ? toBase64(added.welcome) : null, packages: prepared.packages.map(p => p.package_id)
-      };
-      const value = { state: null, pins: [], cursor: head.cursor, epoch: 0, applied_version: 0, messages: [], burns: 0,
-        outbox: { request, nextState: mls.storeState(added.state), pins } };
-      const record = await this.save(id, existing, value, live);
-      const result = await this.resolve(id, record, live);
-      if (!result.accepted) return { status: 'retry', messages: [] };
-      return this.syncLocked(id, live);
-    });
+    }
+    return synced;
+  }
+
+  async prepareLocked(id, operation, live) {
+    try {
+      return await this.request(`conversations/${id}/crypto/prepare`, { device_id: live.device.deviceId, operation_id: operation }, live);
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      // Another coordinator owns the lease. Yield before the bounded readiness
+      // loop re-syncs; no ciphertext or tentative ratchet has been produced.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      live();
+      return null;
+    }
+  }
+
+  async initialize(id) {
+    return this.withGroup(id, live => this.initializeLocked(id, live));
+  }
+
+  async initializeLocked(id, live, expected) {
+    const existing = await this.readRecord(id, live);
+    if (existing && !existing.value.abandoned) return this.syncLocked(id, live);
+    expected ??= await this.snapshot(id, live);
+    if (expected.initialized || !expected.ready || expected.status !== 'uninitialized') return this.syncLocked(id, live);
+    const operation = crypto.randomUUID();
+    const prepared = await this.prepareLocked(id, operation, live);
+    if (!prepared) return this.syncLocked(id, live);
+    const head = prepared.snapshot;
+    // A peer can initialize (or membership can change) between sync and prepare.
+    // Never create tentative MLS state from a stale initialization snapshot.
+    if (head.initialized || !head.ready || head.status !== 'uninitialized' || head.group_id !== expected.group_id ||
+        head.cursor !== expected.cursor || head.epoch !== expected.epoch || head.roster_version !== expected.roster_version ||
+        !samePins(pinsOf(head.desired), pinsOf(expected.desired))) return this.syncLocked(id, live);
+    const pins = await this.pin(head.desired, live);
+    const ownRecord = await this.readRecord(live.account, live);
+    const ownPrepared = prepared.packages.find(p => p.device_id === live.device.deviceId);
+    const own = ownRecord.value.packages.find(p => p.id === ownPrepared?.package_id);
+    if (!own) throw new Error('Private initialization key package is missing');
+    const state = await mls.create(head.group_id, own, [live.device]);
+    live();
+    const proposals = [];
+    for (const p of prepared.packages) {
+      if (p.device_id === live.device.deviceId) continue;
+      proposals.push({ proposalType: 'add', add: { keyPackage: await mls.validatePackage(fromBase64(p.bytes), pins) } });
+      live();
+    }
+    const added = await mls.commit(state, proposals, pins);
+    const request = {
+      device_id: live.device.deviceId, operation_id: operation, expected_cursor: head.cursor,
+      expected_epoch: head.epoch, roster_version: head.roster_version, kind: 'init',
+      bytes: toBase64(added.bytes), roster: wireRoster(added.state),
+      welcome: added.welcome ? toBase64(added.welcome) : null, packages: prepared.packages.map(p => p.package_id)
+    };
+    const value = { state: null, pins: [], cursor: head.cursor, epoch: 0, applied_version: 0, messages: [], burns: 0,
+      outbox: { request, nextState: mls.storeState(added.state), pins } };
+    const record = await this.save(id, existing, value, live);
+    await this.resolve(id, record, live);
+    return this.syncLocked(id, live);
   }
 
   async reconcile(id) {
-    return this.withGroup(id, async live => {
-      const synced = await this.syncLocked(id, live);
-      if (synced.status !== 'membership') return synced;
-      const head = synced.head, record = await this.readRecord(id, live);
-      const operation = crypto.randomUUID();
-      const prepared = await this.request(`conversations/${id}/crypto/prepare`, { device_id: live.device.deviceId, operation_id: operation }, live);
-      const current = prepared.snapshot;
-      if (current.group_id !== head.group_id || current.cursor !== head.cursor || current.epoch !== head.epoch ||
-          current.roster_version !== head.roster_version || !samePins(pinsOf(current.desired), pinsOf(head.desired))) {
-        return this.syncLocked(id, live);
-      }
-      const state = await mls.restoreState(record.value.state, record.value.pins, head.group_id);
-      live();
-      const pins = await this.pin(current.desired, live);
-      const proposals = mls.roster(state).filter(p => !pins.some(k => k.deviceId === p.deviceId)).map(p => ({ proposalType: 'remove', remove: { removed: p.leafIndex } }));
-      if (pins.some(p => !mls.roster(state).some(k => k.deviceId === p.deviceId))) throw new Error('Adding new group members is not supported yet');
-      const changed = await mls.commit(state, proposals, pins);
-      record.value.outbox = {
-        nextState: mls.storeState(changed.state), pins,
-        request: { device_id: live.device.deviceId, operation_id: operation, expected_cursor: head.cursor,
-          expected_epoch: head.epoch, roster_version: head.roster_version, kind: 'commit', bytes: toBase64(changed.bytes), roster: wireRoster(changed.state), welcome: null, packages: [] }
-      };
-      const saved = await this.save(id, record, record.value, live);
-      await this.resolve(id, saved, live);
+    return this.withGroup(id, live => this.reconcileLocked(id, live));
+  }
+
+  async reconcileLocked(id, live, synced) {
+    synced ??= await this.syncLocked(id, live);
+    if (synced.status !== 'membership') return synced;
+    const head = synced.head, record = await this.readRecord(id, live);
+    const operation = crypto.randomUUID();
+    const prepared = await this.prepareLocked(id, operation, live);
+    if (!prepared) return this.syncLocked(id, live);
+    const current = prepared.snapshot;
+    if (current.group_id !== head.group_id || current.cursor !== head.cursor || current.epoch !== head.epoch ||
+        current.roster_version !== head.roster_version || !samePins(pinsOf(current.desired), pinsOf(head.desired))) {
       return this.syncLocked(id, live);
-    });
+    }
+    const state = await mls.restoreState(record.value.state, record.value.pins, head.group_id);
+    live();
+    const pins = await this.pin(current.desired, live);
+    const proposals = mls.roster(state).filter(p => !pins.some(k => k.deviceId === p.deviceId)).map(p => ({ proposalType: 'remove', remove: { removed: p.leafIndex } }));
+    if (pins.some(p => !mls.roster(state).some(k => k.deviceId === p.deviceId))) throw new Error('Adding new group members is not supported yet');
+    const changed = await mls.commit(state, proposals, pins);
+    record.value.outbox = {
+      nextState: mls.storeState(changed.state), pins,
+      request: { device_id: live.device.deviceId, operation_id: operation, expected_cursor: head.cursor,
+        expected_epoch: head.epoch, roster_version: head.roster_version, kind: 'commit', bytes: toBase64(changed.bytes), roster: wireRoster(changed.state), welcome: null, packages: [] }
+    };
+    const saved = await this.save(id, record, record.value, live);
+    await this.resolve(id, saved, live);
+    return this.syncLocked(id, live);
   }
 
   async send(id, text) {
     return this.withGroup(id, async live => {
-      const synced = await this.syncLocked(id, live);
-      if (synced.status !== 'ready') throw new Error('Conversation encryption is not ready');
-      const record = await this.readRecord(id, live), head = synced.head;
-      if (record.value.burns >= 32) throw new Error('Too many rejected sends; messaging paused');
-      const state = await mls.restoreState(record.value.state, record.value.pins, head.group_id);
-      live();
-      const operation = crypto.randomUUID(), sent = await mls.encrypt(state, text, operation);
-      live();
-      record.value.state = mls.storeState(sent.state);
-      record.value.messages.push({ id: operation, text, account_id: live.account, device_id: live.device.deviceId, created_at: null, status: 'pending' });
-      record.value.outbox = { request: {
-        device_id: live.device.deviceId, operation_id: operation, expected_cursor: head.cursor, expected_epoch: head.epoch,
-        roster_version: head.roster_version, kind: 'application', bytes: toBase64(sent.bytes), roster: wireRoster(sent.state), welcome: null, packages: []
-      } };
-      live();
-      const saved = await this.save(id, record, record.value, live);
-      const result = await this.resolve(id, saved, live);
-      if (!result.accepted) throw new Error('Conversation changed. Your message was not sent; try again');
-      return this.syncLocked(id, live);
+      for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
+        const synced = await this.ensureReadyLocked(id, live);
+        if (synced.status !== 'ready') throw Object.assign(new Error('Conversation encryption is not ready'), { code: 'NOT_READY', result: synced });
+        const record = await this.readRecord(id, live), head = synced.head;
+        if (record.value.burns >= 32) throw new Error('Too many rejected sends; messaging paused');
+        const state = await mls.restoreState(record.value.state, record.value.pins, head.group_id);
+        live();
+        const operation = crypto.randomUUID(), sent = await mls.encrypt(state, text, operation);
+        live();
+        record.value.state = mls.storeState(sent.state);
+        record.value.messages.push({ id: operation, text, account_id: live.account, device_id: live.device.deviceId, created_at: null, status: 'pending' });
+        record.value.outbox = { request: {
+          device_id: live.device.deviceId, operation_id: operation, expected_cursor: head.cursor, expected_epoch: head.epoch,
+          roster_version: head.roster_version, kind: 'application', bytes: toBase64(sent.bytes), roster: wireRoster(sent.state), welcome: null, packages: []
+        } };
+        live();
+        const saved = await this.save(id, record, record.value, live);
+        const result = await this.resolve(id, saved, live);
+        if (result.accepted) return this.syncLocked(id, live);
+        // resolve returns false only after 409 + a definitive missing receipt.
+        // It durably burns this generation; the next attempt uses fresh bytes/ID.
+      }
+      const result = await this.ensureReadyLocked(id, live);
+      throw Object.assign(new Error('Conversation changed. Your message was not sent; try again'), { code: 'SEND_REJECTED', result });
     });
   }
 

@@ -243,10 +243,11 @@ async function loadMessaging() {
   messaging.loading = loading;
   try { await loading; } finally { if (messaging.loading === loading) messaging.loading = null; }
 }
-function canSend() {
+function canType() {
   return state.view === 'chat' && messaging.enabled && messaging.client?.unlocked && selectedConversation()?.status === 'ok' &&
-    messaging.result?.status === 'ready' && !messaging.busy;
+    messaging.result?.status === 'ready';
 }
+function canSend() { return canType() && !messaging.busy; }
 function renderMessaging() {
   const c = selectedConversation(), unlocked = messaging.enabled && !!messaging.client?.unlocked;
   const visible = messaging.enabled && !!c && c.status === 'ok' && state.view === 'chat';
@@ -262,9 +263,9 @@ function renderMessaging() {
   action.hidden = !unlocked || (!messaging.error && !['initializing', 'membership', 'retry', 'waiting'].includes(status));
   action.textContent = t(status === 'initializing' ? 'msg.initialize' : status === 'membership' ? 'msg.reconcile' : 'msg.retryAction');
   action.disabled = messaging.busy;
-  const ready = visible && canSend();
+  const ready = visible && canType();
   $('composer-input').disabled = !ready;
-  $('send-message').disabled = !ready || !$('composer-input').value.trim();
+  $('send-message').disabled = !visible || !canSend() || !$('composer-input').value.trim();
   $('composer-input').placeholder = t(ready ? 'chat.composer' : 'chat.composerOff', { name: c ? title(c) : '' });
   const list = $('message-list'); list.replaceChildren();
   if (!visible || !unlocked) return;
@@ -290,13 +291,8 @@ async function runMessaging(method, text) {
   }
   renderMessaging();
   try {
-    let result = await client[method](c.id, text);
+    const result = await client[method === 'sync' ? 'ensureReady' : method](c.id, text);
     if (!live()) return;
-    if (method === 'sync' && ['initializing', 'membership'].includes(result.status)) {
-      try { result = await client[result.status === 'initializing' ? 'initialize' : 'reconcile'](c.id); }
-      catch (error) { if (error.status !== 409) throw error; result = await client.sync(c.id); }
-      if (!live()) return;
-    }
     messaging.result = result;
     const failedSend = messaging.failedSend;
     // A retry can confirm the durable outbox after the original send lost its
@@ -304,15 +300,15 @@ async function runMessaging(method, text) {
     const confirmed = failedSend && (result.messages || []).some(message =>
       !failedSend.knownIds.has(message.id) && message.account_id === state.user.id &&
       message.status === 'sent' && message.text === failedSend.text);
-    if (method === 'send' || (confirmed && $('composer-input').value === failedSend.text)) $('composer-input').value = '';
+    if ((method === 'send' && $('composer-input').value === text) || (confirmed && $('composer-input').value === failedSend.text)) $('composer-input').value = '';
     if (method === 'send' || confirmed || result.status === 'ready') messaging.failedSend = null;
   } catch (error) {
     if (!live()) return;
     if (error.status === 401) { fail(error); return; }
-    messaging.error = method === 'send' ? t('msg.sendError') : t('msg.syncError');
-    // The optimistic row is not durable evidence of acceptance. Only a later
-    // successful sync may report the vault's actual pending/sent outcome.
-    messaging.result = { status: 'retry', messages: (messaging.result?.messages || []).filter(message => message.id !== 'ui-pending') };
+    messaging.error = method === 'send' && error.code !== 'NOT_READY' ? t(error.code === 'SEND_REJECTED' ? 'msg.notSent' : 'msg.sendError') : t('msg.syncError');
+    // An ambiguous send remains gated until the durable outbox is resolved.
+    // A definitive rejection can retain the latest verified readiness/draft.
+    messaging.result = error.result || { status: 'retry', messages: (messaging.result?.messages || []).filter(message => message.id !== 'ui-pending') };
   } finally {
     if (live()) {
       messaging.busy = false; renderMessaging();

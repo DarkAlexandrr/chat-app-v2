@@ -165,6 +165,12 @@ async fn prepare(State(app): State<App>, Path(id): Path<Uuid>, headers: HeaderMa
     } else {
         let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM crypto_events WHERE conversation_id=$1 AND operation_id=$2)").bind(id).bind(input.operation_id).fetch_one(&mut *tx).await?;
         if used { return Err(fail(StatusCode::CONFLICT)); }
+        // A peer may have initialized while this client was preparing. Return
+        // the current head without reserving packages or blocking future commits.
+        if h.initialized && h.applied_version == h.roster_version {
+            tx.commit().await?;
+            return Ok(Json(Prepared { snapshot: h, packages: Vec::new(), expires_at: now.timestamp() }));
+        }
         let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM crypto_preparations WHERE conversation_id=$1 AND NOT completed AND expires_at>clock_timestamp() AND roster_version=$2)").bind(id).bind(h.roster_version).fetch_one(&mut *tx).await?;
         if busy { return Err(fail(StatusCode::CONFLICT)); }
         write_budget(&mut tx, user.id).await?;
