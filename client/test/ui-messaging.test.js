@@ -181,6 +181,19 @@ test('a coordinator state stays visible and schedules its own retry', async () =
   assert.equal(ui.timers.length, 1);
 });
 
+test('only the latest 20 messages render and load-earlier reveals the next 20', async () => {
+  const messages = Array.from({ length: 45 }, (_, i) => sent(`m${i}`, `message ${i}`));
+  const ui = harness({ unlocked: true, ensureReady: async () => ({ status: 'ready', messages }) });
+  await ui.runMessaging('sync');
+  const list = ui.$('message-list');
+  assert.equal(list.children.length, 21);
+  assert.equal(list.children[0].children[0].textContent, 'chat.loadEarlier');
+  list.children[0].children[0].onclick();
+  assert.equal(list.children.length, 41);
+  list.children[0].children[0].onclick();
+  assert.equal(list.children.length, 45);
+});
+
 test('a not-ready send keeps the draft and schedules recovery', async () => {
   const result = { status: 'initializing', messages: [] };
   const ui = harness({ unlocked: true, send: async () => { throw Object.assign(new Error('Not ready'), { code: 'NOT_READY', result }); } });

@@ -153,6 +153,18 @@ async function peers() {
   return { server, alice, bob, vaultA, vaultB };
 }
 
+test('local decrypted history older than 14 days is pruned on sync', async () => {
+  const { alice, bob, vaultA } = await peers();
+  await alice.ensureReady(group);
+  await bob.ensureReady(group);
+  await alice.send(group, 'expired message');
+  assert.equal(vaultA.records.get(group).value.messages.length, 1);
+  vaultA.records.get(group).value.messages[0].created_at = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+  const result = await alice.sync(group);
+  assert.equal(result.messages.length, 0);
+  assert.equal(vaultA.records.get(group).value.messages.length, 0);
+});
+
 test('readiness joins actual peer initialization that wins between snapshot and prepare', async () => {
   const { server, alice, bob, vaultA } = await peers();
   server.beforePrepare(async () => { assert.equal((await bob.ensureReady(group)).status, 'ready'); });

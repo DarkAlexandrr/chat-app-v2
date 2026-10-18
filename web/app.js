@@ -189,7 +189,7 @@ function renderSelected() {
 }
 
 // ---------- Encrypted messaging ----------
-const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false, failedSend: null, retryTimer: null, retryDelay: 0, reconnecting: false };
+const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false, failedSend: null, retryTimer: null, retryDelay: 0, reconnecting: false, window: 20 };
 // A hiccup in the background sync must not pretend encryption became unavailable.
 // Keep the last verified readiness, reconnect quietly and ask again with backoff.
 function clearSyncRetry() {
@@ -210,7 +210,7 @@ function scheduleSyncRetry(reconnecting) {
 const transientSyncError = error => !error || !error.status || error.status === 429 || error.status >= 500;
 function clearConversationMessages() {
   clearSyncRetry();
-  messaging.selection++; messaging.result = null; messaging.error = ''; messaging.busy = false; messaging.catchup = false; messaging.failedSend = null;
+  messaging.selection++; messaging.result = null; messaging.error = ''; messaging.busy = false; messaging.catchup = false; messaging.failedSend = null; messaging.window = 20;
   $('message-list').replaceChildren(); $('fingerprint-list').replaceChildren(); $('composer-input').value = '';
   if ($('fingerprints-dialog').open) $('fingerprints-dialog').close();
 }
@@ -267,9 +267,11 @@ function canType() {
     messaging.result?.status === 'ready';
 }
 function canSend() { return canType() && !messaging.busy; }
-function renderMessaging() {
+function renderMessaging(preserveScroll = false) {
   const c = selectedConversation(), unlocked = messaging.enabled && !!messaging.client?.unlocked;
   const visible = messaging.enabled && !!c && c.status === 'ok' && state.view === 'chat';
+  const content = $('content'), previousHeight = content.scrollHeight || 0;
+  const stickToBottom = content.clientHeight == null || content.scrollHeight - content.scrollTop - content.clientHeight < 140;
   $('messaging-view').hidden = !visible;
   $('unsupported-notice').hidden = messaging.enabled;
   if (visible) $('conversation-state').hidden = true;
@@ -288,15 +290,35 @@ function renderMessaging() {
   $('composer-input').placeholder = t(ready ? 'chat.composer' : 'chat.composerOff', { name: c ? title(c) : '' });
   const list = $('message-list'); list.replaceChildren();
   if (!visible || !unlocked) return;
-  for (const message of messaging.result?.messages || []) {
-    const row = element('li', `message${message.account_id === state.user.id ? ' own' : ''}`);
-    const person = state.friends.friends.find(p => p.id === message.account_id);
-    const name = message.account_id === state.user.id ? state.user.username : person?.username || (c.peer_id === message.account_id ? c.peer : message.account_id);
-    const meta = element('div', 'message-meta');
-    meta.append(element('strong', '', name), element('span', '', t(message.status === 'pending' ? 'msg.pending' : 'msg.sent')));
-    if (message.created_at) meta.append(element('time', '', new Date(message.created_at).toLocaleString(lang)));
-    row.append(meta, element('p', 'message-text', message.text)); list.append(row);
+  const all = messaging.result?.messages || [];
+  const shown = all.slice(-messaging.window);
+  if (shown.length < all.length) {
+    const row = element('li', 'load-earlier');
+    const button = element('button', 'button ghost');
+    button.type = 'button'; button.textContent = t('chat.loadEarlier');
+    button.onclick = () => { messaging.window += 20; renderMessaging(true); };
+    row.append(button); list.append(row);
   }
+  let previous = null;
+  for (const message of shown) {
+    const own = message.account_id === state.user.id;
+    const grouped = previous && previous.account_id === message.account_id && previous.created_at && message.created_at &&
+      Math.abs(Date.parse(message.created_at) - Date.parse(previous.created_at)) < 5 * 60 * 1000;
+    const row = element('li', `message${own ? ' own' : ''}${grouped ? ' grouped' : ''}`);
+    if (!grouped || message.status === 'pending') {
+      const person = state.friends.friends.find(p => p.id === message.account_id);
+      const name = own ? state.user.username : person?.username || (c.peer_id === message.account_id ? c.peer : message.account_id);
+      const meta = element('div', 'message-meta');
+      meta.append(element('strong', '', name), element('span', '', t(message.status === 'pending' ? 'msg.pending' : 'msg.sent')));
+      if (message.created_at) meta.append(element('time', '', new Date(message.created_at).toLocaleString(lang)));
+      row.append(meta);
+    }
+    row.append(element('p', 'message-text', message.text));
+    list.append(row);
+    previous = message;
+  }
+  if (preserveScroll) content.scrollTop += content.scrollHeight - previousHeight;
+  else if (stickToBottom) content.scrollTop = content.scrollHeight;
 }
 async function runMessaging(method, text) {
   const c = selectedConversation(), client = messaging.client;

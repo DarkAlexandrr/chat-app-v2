@@ -12,6 +12,14 @@ Routine receive synchronization keeps the composer editable while send submissio
 
 After updating, test two enrolled accounts sending/replying concurrently, reloading history, offline reconnect, and a group membership change. Check draft preservation and absence of duplicate messages. Hard-refresh to load new JavaScript; **do not clear site data or encryption keys**. Run the isolated checks in `ENCRYPTION-TESTING.md` before production because this fix also changes the Rust preparation endpoint. Local validation for this patch: client bundle rebuilt; 55 Node regressions passed, zero failed, four independent-vector tests skipped because external fixtures were not configured. Rust/PostgreSQL and actual deployed browser checks were not run locally; use the isolated VPS harness before production.
 
+### Message retention and paging
+
+Application ciphertext is kept on the server for **14 days** and then deleted by the hourly cleanup task in `main.rs`. MLS `init` and `commit` events are kept indefinitely because they carry group-state transitions; only encrypted text events expire. Clients prune decrypted local messages older than 14 days on every synchronization, so the limit applies on each signed-in browser as well. A device that stays offline longer than 14 days may miss expired messages; it still catches up group state from the retained commit events.
+
+The UI renders the newest 20 messages and shows a **Load earlier messages** button that reveals the next 20 from the decrypted local history. This keeps long conversations fast without re-requesting ciphertext for messages the device already decrypted. Consecutive messages from the same sender within five minutes are visually grouped.
+
+Cross-device note: a different browser can load the 14-day server history only if it holds the account's messaging keys. Key transfer/recovery is still not implemented, so a brand-new browser without the original vault cannot decrypt the history even though the ciphertext exists.
+
 ### Transient connection retry
 
 A failed background refresh caused by a network blip, restart or 5xx no longer replaces verified readiness with the "Encryption is not ready" state. The last verified messages stay visible and the composer keeps working; the status line shows a quiet reconnecting note and the client retries synchronization with capped exponential backoff. Genuine coordinator states (initializing, membership change, missing keys, blocking) are unchanged and still gate sending. Readiness attempts now include a short bounded backoff so a peer's in-flight initialization can finish instead of surfacing an error immediately.

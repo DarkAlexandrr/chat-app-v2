@@ -496,6 +496,16 @@ async fn main() -> anyhow::Result<()> {
             {
                 tracing::error!("Session cleanup failed");
             }
+            // Message ciphertext is retained for 14 days so any signed-in device
+            // can catch up, then deleted. MLS commit/init events are kept so group
+            // state can still be reconstructed; only application text expires.
+            match sqlx::query("DELETE FROM crypto_events WHERE kind='application' AND created_at < now() - interval '14 days'").execute(&cleanup).await {
+                Ok(done) if done.rows_affected() > 0 => {
+                    tracing::info!("Purged {} expired message events", done.rows_affected())
+                }
+                Ok(_) => (),
+                Err(_) => tracing::error!("Message retention cleanup failed"),
+            }
         }
     });
     let (events, _) = tokio::sync::broadcast::channel(128);

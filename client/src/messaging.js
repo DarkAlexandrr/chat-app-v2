@@ -3,6 +3,9 @@ import { Vault } from './vault.js';
 
 const READINESS_ATTEMPTS = 3;
 const SEND_ATTEMPTS = 3;
+// Server ciphertext for application messages expires after 14 days. Local
+// decrypted copies follow the same retention so every device converges.
+const RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const toBase64 = bytes => {
   let text = '';
@@ -218,15 +221,26 @@ export class Messaging {
       if (state.groupContext.epoch !== BigInt(welcome.epoch)) throw new Error('Welcome epoch mismatch');
       record = await this.save(id, abandoned, { state: mls.storeState(state), pins, cursor: welcome.cursor, epoch: welcome.epoch, applied_version: welcome.roster_version, messages: [], outbox: null, burns: 0 }, live);
     }
+    record = await this.trimHistory(id, record, live);
+    live();
     if (head.cursor < record.value.cursor) throw new Error('Server messaging history moved backwards');
     let state = await mls.restoreState(record.value.state, record.value.pins, head.group_id);
     live();
     while (record.value.cursor < head.cursor) {
       const page = await this.request(`conversations/${id}/crypto/events?after=${record.value.cursor}`, undefined, live);
       live();
-      if (!page.events.length) throw new Error('Messaging history has a gap');
+      if (!page.events.length) {
+        // Everything after our cursor was expired message ciphertext. Commit and
+        // init events are never purged, so no group-state transition was lost.
+        head = await this.snapshot(id, live);
+        live();
+        record.value.cursor = head.cursor;
+        record = await this.save(id, record, record.value, live);
+        break;
+      }
       for (const event of page.events) {
-        if (event.cursor !== record.value.cursor + 1) throw new Error('Messaging history is out of order');
+        // Cursors may jump by more than one after expired messages are removed.
+        if (event.cursor <= record.value.cursor) throw new Error('Messaging history is out of order');
         if (event.device_id === live.device.deviceId) throw new Error('Local outgoing messaging state is missing');
         if (event.kind === 'application') {
           const decrypted = await mls.decrypt(state, fromBase64(event.bytes), event.device_id, event.operation_id);
@@ -254,6 +268,16 @@ export class Messaging {
     if (head.epoch !== record.value.epoch || !samePins(pinsOf(head.roster), record.value.pins)) throw new Error('Server encryption head disagrees with verified state');
     const status = head.roster_version === record.value.applied_version ? 'ready' : 'membership';
     return { status, messages: record.value.messages, head };
+  }
+
+  async trimHistory(id, record, live) {
+    live();
+    const cutoff = Date.now() - RETENTION_MS;
+    const kept = record.value.messages.filter(message => !message.created_at || Date.parse(message.created_at) >= cutoff);
+    live();
+    if (kept.length === record.value.messages.length) return record;
+    record.value.messages = kept;
+    return this.save(id, record, record.value, live);
   }
 
   async resolve(id, record, live) {
