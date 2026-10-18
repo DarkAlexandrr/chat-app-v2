@@ -189,8 +189,27 @@ function renderSelected() {
 }
 
 // ---------- Encrypted messaging ----------
-const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false, failedSend: null };
+const messaging = { client: null, enabled: false, loading: null, epoch: 0, selection: 0, result: null, error: '', busy: false, catchup: false, create: false, unlocking: false, failedSend: null, retryTimer: null, retryDelay: 0, reconnecting: false };
+// A hiccup in the background sync must not pretend encryption became unavailable.
+// Keep the last verified readiness, reconnect quietly and ask again with backoff.
+function clearSyncRetry() {
+  if (messaging.retryTimer != null) globalThis.clearTimeout?.(messaging.retryTimer);
+  messaging.retryTimer = null; messaging.retryDelay = 0; messaging.reconnecting = false;
+}
+function scheduleSyncRetry(reconnecting) {
+  messaging.reconnecting = Boolean(reconnecting);
+  if (messaging.retryTimer != null || typeof globalThis.setTimeout !== 'function') return;
+  messaging.retryDelay = Math.min(messaging.retryDelay ? messaging.retryDelay * 2 : 1000, 30000);
+  const generation = state.generation, epoch = messaging.epoch;
+  messaging.retryTimer = globalThis.setTimeout(() => {
+    messaging.retryTimer = null;
+    if (generation !== state.generation || epoch !== messaging.epoch || !messaging.client?.unlocked) return;
+    syncSelected();
+  }, messaging.retryDelay);
+}
+const transientSyncError = error => !error || !error.status || error.status === 429 || error.status >= 500;
 function clearConversationMessages() {
+  clearSyncRetry();
   messaging.selection++; messaging.result = null; messaging.error = ''; messaging.busy = false; messaging.catchup = false; messaging.failedSend = null;
   $('message-list').replaceChildren(); $('fingerprint-list').replaceChildren(); $('composer-input').value = '';
   if ($('fingerprints-dialog').open) $('fingerprints-dialog').close();
@@ -255,7 +274,7 @@ function renderMessaging() {
   $('unsupported-notice').hidden = messaging.enabled;
   if (visible) $('conversation-state').hidden = true;
   $('messaging-settings').hidden = true;
-  const status = unlocked ? (messaging.result?.status || 'syncing') : 'syncing';
+  const status = !unlocked ? 'syncing' : (messaging.reconnecting && (!messaging.result || messaging.result.status === 'ready') ? 'reconnecting' : (messaging.result?.status || 'syncing'));
   $('messaging-status').textContent = t(`msg.${status}`);
   $('messaging-error').textContent = messaging.error;
   $('fingerprints-button').hidden = !unlocked || !messaging.result;
@@ -302,13 +321,32 @@ async function runMessaging(method, text) {
       message.status === 'sent' && message.text === failedSend.text);
     if ((method === 'send' && $('composer-input').value === text) || (confirmed && $('composer-input').value === failedSend.text)) $('composer-input').value = '';
     if (method === 'send' || confirmed || result.status === 'ready') messaging.failedSend = null;
+    // Transient coordination states resolve on their own; retry quietly instead
+    // of leaving the conversation stuck until the next notification or reload.
+    if (['initializing', 'membership'].includes(result.status)) scheduleSyncRetry(false);
+    else clearSyncRetry();
   } catch (error) {
     if (!live()) return;
     if (error.status === 401) { fail(error); return; }
-    messaging.error = method === 'send' && error.code !== 'NOT_READY' ? t(error.code === 'SEND_REJECTED' ? 'msg.notSent' : 'msg.sendError') : t('msg.syncError');
-    // An ambiguous send remains gated until the durable outbox is resolved.
-    // A definitive rejection can retain the latest verified readiness/draft.
-    messaging.result = error.result || { status: 'retry', messages: (messaging.result?.messages || []).filter(message => message.id !== 'ui-pending') };
+    if (method === 'sync' && transientSyncError(error)) {
+      // Keep the last verified readiness/messages and reconnect in the background.
+      scheduleSyncRetry(true);
+    } else if (method === 'send' && error.code === 'NOT_READY') {
+      messaging.error = '';
+      messaging.result = error.result || messaging.result;
+      if (['initializing', 'membership'].includes(error.result?.status)) scheduleSyncRetry(false);
+    } else if (method === 'send' && error.code === 'SEND_REJECTED') {
+      messaging.error = t('msg.notSent');
+      messaging.result = error.result || messaging.result;
+    } else if (method === 'send' && transientSyncError(error)) {
+      messaging.error = t('msg.sendError');
+      // An ambiguous send remains gated until the durable outbox is resolved.
+      messaging.result = error.result || { status: 'retry', messages: (messaging.result?.messages || []).filter(message => message.id !== 'ui-pending') };
+      scheduleSyncRetry(true);
+    } else {
+      messaging.error = t(method === 'send' ? 'msg.sendError' : 'msg.syncError');
+      messaging.result = error.result || { status: 'retry', messages: (messaging.result?.messages || []).filter(message => message.id !== 'ui-pending') };
+    }
   } finally {
     if (live()) {
       messaging.busy = false; renderMessaging();
@@ -395,6 +433,8 @@ $('fingerprints-button').onclick = async () => {
   } catch (error) { if (epoch === messaging.epoch && selection === messaging.selection) fail(error); }
 };
 setInterval(() => { if (!document.hidden && messaging.client?.unlocked) syncSelected(); }, 30000);
+globalThis.addEventListener?.('online', () => { if (messaging.client?.unlocked) syncSelected(); });
+globalThis.document?.addEventListener?.('visibilitychange', () => { if (!globalThis.document.hidden && messaging.client?.unlocked) syncSelected(); });
 
 // ---------- Members ----------
 const narrow = window.matchMedia('(max-width: 1099px)');

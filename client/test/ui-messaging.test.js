@@ -15,15 +15,17 @@ function harness(client) {
     replaceChildren(...children) { this.children = children; }, addEventListener() {},
     reset() {}, close() { this.open = false; }, showModal() { this.open = true; }, focus() {} });
   const $ = id => { if (!nodes.has(id)) nodes.set(id, makeNode()); return nodes.get(id); };
+  const timers = [];
   const context = vm.createContext({ $, state: { generation: 1, selected: 'chat', view: 'chat', user: { id: 'me', username: 'Me' }, friends: { friends: [] } },
     selectedConversation: () => ({ id: 'chat', status: 'ok', peer_id: 'peer', peer: 'Peer' }),
     t: key => key, title: () => 'Peer', element: () => makeNode(), lang: 'en',
-    setInterval() {}, document: { hidden: false }, fail: error => { throw error; } });
+    setInterval() {}, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
+    document: { hidden: false }, fail: error => { throw error; } });
   vm.runInContext(section + '\nglobalThis.ui = { messaging, runMessaging, clearConversationMessages, lockMessaging, canSend };', context);
   context.ui.messaging.client = client;
   context.ui.messaging.enabled = true;
   context.ui.messaging.result = { status: 'ready', messages: [] };
-  return { ...context.ui, $ };
+  return { ...context.ui, $, timers };
 }
 const sent = (id, text, account_id = 'me') => ({ id, text, account_id, status: 'sent' });
 function lostAck(sync) {
@@ -150,4 +152,42 @@ test('actual missing keys disable typing and submission after sync', async () =>
   await ui.runMessaging('sync');
   assert.equal(ui.$('composer-input').disabled, true);
   assert.equal(ui.canSend(), false);
+});
+
+test('transient sync failure keeps verified readiness and retries quietly', async () => {
+  let calls = 0;
+  const ui = harness({ unlocked: true, ensureReady: async () => {
+    if (++calls === 1) throw new TypeError('Failed to fetch');
+    return { status: 'ready', messages: [sent('incoming', 'hello', 'peer')] };
+  } });
+  await ui.runMessaging('sync');
+  assert.equal(ui.messaging.result.status, 'ready');
+  assert.equal(ui.canSend(), true);
+  assert.equal(ui.messaging.reconnecting, true);
+  assert.equal(ui.messaging.error, '');
+  assert.equal(ui.timers.length, 1);
+  await ui.runMessaging('sync');
+  assert.equal(ui.messaging.reconnecting, false);
+  assert.equal(ui.messaging.result.messages[0].id, 'incoming');
+});
+
+test('a coordinator state stays visible and schedules its own retry', async () => {
+  let calls = 0;
+  const ui = harness({ unlocked: true, ensureReady: async () => ({ status: ++calls === 1 ? 'initializing' : 'ready', messages: [] }) });
+  await ui.runMessaging('sync');
+  assert.equal(ui.messaging.result.status, 'initializing');
+  assert.equal(ui.$('composer-input').disabled, true);
+  assert.equal(ui.messaging.reconnecting, false);
+  assert.equal(ui.timers.length, 1);
+});
+
+test('a not-ready send keeps the draft and schedules recovery', async () => {
+  const result = { status: 'initializing', messages: [] };
+  const ui = harness({ unlocked: true, send: async () => { throw Object.assign(new Error('Not ready'), { code: 'NOT_READY', result }); } });
+  ui.$('composer-input').value = 'hello';
+  await ui.runMessaging('send', 'hello');
+  assert.equal(ui.$('composer-input').value, 'hello');
+  assert.equal(ui.messaging.result.status, 'initializing');
+  assert.equal(ui.messaging.error, '');
+  assert.equal(ui.timers.length, 1);
 });

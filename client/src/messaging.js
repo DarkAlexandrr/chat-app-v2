@@ -315,6 +315,12 @@ export class Messaging {
       else if (synced.status === 'membership') synced = await this.reconcileLocked(id, live, synced);
       else return synced;
       live();
+      if (attempt + 1 < READINESS_ATTEMPTS) {
+        // A peer may be mid-initialization under the preparation lease. Give it
+        // a moment to land rather than surfacing a readiness error immediately.
+        await new Promise(resolve => setTimeout(resolve, 40 * 2 ** attempt));
+        live();
+      }
     }
     return synced;
   }
